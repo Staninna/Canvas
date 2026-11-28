@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -31,6 +32,7 @@ import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
+import com.sameerasw.canvas.fork.projects.RotatedShape
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
@@ -76,7 +78,10 @@ object PageRenderer {
         hiddenTextIds: Set<Long> = emptySet(),
         hiddenMeasurementIds: Set<Long> = emptySet(),
         draggingTextId: Long? = null,
-        textDragDelta: Offset = Offset.Zero
+        textDragDelta: Offset = Offset.Zero,
+        shapes: List<RotatedShape> = emptyList(),
+        hiddenShapeIds: Set<Long> = emptySet(),
+        viewRotation: Float = 0f
     ) {
         fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
 
@@ -102,6 +107,11 @@ object PageRenderer {
             drawStroke(stroke, scale, ::screen)
         }
 
+        shapes.forEach { sh ->
+            if (sh.id in hiddenShapeIds) return@forEach
+            drawRotatedShape(sh, screen(sh.center), scale)
+        }
+
         texts.forEach { t ->
             if (t.id in hiddenTextIds) return@forEach
             val delta = if (t.id == draggingTextId) textDragDelta else Offset.Zero
@@ -111,7 +121,7 @@ object PageRenderer {
 
         measurements.forEach { m ->
             if (m.id in hiddenMeasurementIds) return@forEach
-            drawMeasurement(context, m, screen(m.start), screen(m.end), scale)
+            drawMeasurement(context, m, screen(m.start), screen(m.end), scale, viewRotation)
         }
     }
 
@@ -145,6 +155,24 @@ object PageRenderer {
         }
     }
 
+    /** A turned rectangle or triangle, drawn by upstream's shape drawer inside its rotation. */
+    fun DrawScope.drawRotatedShape(sh: RotatedShape, center: Offset, scale: Float) {
+        val hw = sh.w * scale / 2f
+        val hh = sh.h * scale / 2f
+        withTransform({ rotate(sh.angle, center) }) {
+            with(StrokeDrawer) {
+                drawShape(
+                    Offset(center.x - hw, center.y - hh),
+                    Offset(center.x + hw, center.y + hh),
+                    sh.shapeType,
+                    sh.color,
+                    sh.width * scale,
+                    sh.filled
+                )
+            }
+        }
+    }
+
     /** A soft outline in the opposite tone, so a line stays visible on any photo. */
     private fun haloFor(color: Color): Color =
         if (color.luminance() > 0.5f) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.75f)
@@ -161,7 +189,14 @@ object PageRenderer {
      * Where the label of [m] goes when its line runs from [a] to [b] at [scale] (screen or world
      * units; pass scale 1 and the world points for world units). Null when it has no text.
      */
-    fun labelPlacement(context: Context, m: Measurement, a: Offset, b: Offset, scale: Float): MeasureLabel.Placement? {
+    fun labelPlacement(
+        context: Context,
+        m: Measurement,
+        a: Offset,
+        b: Offset,
+        scale: Float,
+        viewRotation: Float = 0f
+    ): MeasureLabel.Placement? {
         val text = m.displayText
         if (text.isEmpty()) return null
         val textSize = m.labelSize * scale
@@ -171,7 +206,7 @@ object PageRenderer {
         val w = paint.measureText(text) + textSize * 1.1f
         val h = (fm.descent - fm.ascent) + textSize * 0.56f
         val lineWidth = (m.width * scale).coerceAtLeast(1f)
-        return MeasureLabel.place(a, b, w, h, lineWidth, MeasureLabel.tickHalf(lineWidth, m.labelSize * scale))
+        return MeasureLabel.place(a, b, w, h, lineWidth, MeasureLabel.tickHalf(lineWidth, m.labelSize * scale), viewRotation)
     }
 
     /**
@@ -180,7 +215,14 @@ object PageRenderer {
      * is long enough, and beside it otherwise, so the line and its ends always stay visible.
      * [a] and [b] are screen positions.
      */
-    fun DrawScope.drawMeasurement(context: Context, m: Measurement, a: Offset, b: Offset, scale: Float) {
+    fun DrawScope.drawMeasurement(
+        context: Context,
+        m: Measurement,
+        a: Offset,
+        b: Offset,
+        scale: Float,
+        viewRotation: Float = 0f
+    ) {
         val width = (m.width * scale).coerceAtLeast(1f)
         val halo = haloFor(m.color)
         val haloWidth = width + 2f * max(1.5f, width * 0.35f)
@@ -201,7 +243,7 @@ object PageRenderer {
 
         val textSize = m.labelSize * scale
         if (textSize < 3f) return
-        val place = labelPlacement(context, m, a, b, scale) ?: return
+        val place = labelPlacement(context, m, a, b, scale, viewRotation) ?: return
         val text = m.displayText
         val textPaint = labelPaint(context, textSize, m.color)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = m.color.toArgb() }
@@ -236,9 +278,9 @@ object PageRenderer {
     }
 
     /** True when the world point [p] is on the measurement's line or on its label (world units). */
-    fun hitsMeasurement(context: Context, m: Measurement, p: Offset, threshold: Float): Boolean {
+    fun hitsMeasurement(context: Context, m: Measurement, p: Offset, threshold: Float, viewRotation: Float = 0f): Boolean {
         if (distanceToSegment(p, m.start, m.end) <= max(threshold, m.width * 2f)) return true
-        val place = labelPlacement(context, m, m.start, m.end, 1f) ?: return false
+        val place = labelPlacement(context, m, m.start, m.end, 1f, viewRotation) ?: return false
         return place.contains(p, threshold * 0.5f)
     }
 
@@ -272,6 +314,7 @@ object PageRenderer {
             add(m.start.x, m.start.y, pad); add(m.end.x, m.end.y, pad)
             labelPlacement(context, m, m.start, m.end, 1f)?.corners()?.forEach { add(it.x, it.y, m.width) }
         }
+        content.shapes.forEach { sh -> sh.corners().forEach { add(it.x, it.y, sh.width * 3f) } }
         if (left > right || top > bottom) return null
         return Rect(left, top, right, bottom)
     }
@@ -318,6 +361,7 @@ object PageRenderer {
                 measurements = content.measurements,
                 images = content.images,
                 bitmaps = images,
+                shapes = content.shapes,
                 scale = scale,
                 offsetX = offsetX,
                 offsetY = offsetY

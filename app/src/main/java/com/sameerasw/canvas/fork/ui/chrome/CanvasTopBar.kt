@@ -50,6 +50,7 @@ fun CanvasTopBar(
     canUndo: Boolean,
     canRedo: Boolean,
     zoomPercent: Int,
+    rotationDegrees: Int,
     showZoom: Boolean,
     sharing: Boolean,
     hasPhoto: Boolean,
@@ -76,7 +77,7 @@ fun CanvasTopBar(
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         // Back to the project, undo / redo
-        BarPill(Modifier.align(Alignment.CenterStart)) {
+        BarPill(Modifier.align(Alignment.TopStart)) {
             BarIconButton(
                 icon = R.drawable.rounded_arrow_back_ios_new_24,
                 label = stringResource(R.string.cd_back_to_project),
@@ -96,10 +97,13 @@ fun CanvasTopBar(
             )
         }
 
-        // Zoom level, only when the view is not at home; tap to spring back
+        // Zoom level (and turn), only when the view is not at home; tap to spring back. It sits
+        // under the bar so it never covers the buttons on narrow phones.
         AnimatedVisibility(
             visible = showZoom,
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 64.dp),
             enter = fadeIn() + scaleIn(
                 initialScale = 0.8f,
                 animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
@@ -116,7 +120,8 @@ fun CanvasTopBar(
                 modifier = Modifier.semantics { contentDescription = desc }
             ) {
                 Text(
-                    text = stringResource(R.string.zoom_percent, zoomPercent),
+                    text = if (rotationDegrees != 0) stringResource(R.string.zoom_rotation, zoomPercent, rotationDegrees)
+                    else stringResource(R.string.zoom_percent, zoomPercent),
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
@@ -124,7 +129,7 @@ fun CanvasTopBar(
         }
 
         // Share + overflow
-        BarPill(Modifier.align(Alignment.CenterEnd)) {
+        BarPill(Modifier.align(Alignment.TopEnd)) {
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 if (sharing) {
                     LoadingIndicator(Modifier.size(32.dp))

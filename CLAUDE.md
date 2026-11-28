@@ -38,7 +38,7 @@ Rules for fork work:
   and `filesDir/photos/`. Upstream's `CanvasViewModel` is still created by MainActivity but only
   supplies blur and notes-role state; its single canvas (upstream DB, row id 1) is read once, on
   first start, and copied into a "My canvas" project. Never write to upstream's canvas storage.
-- Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`) are `@Keep`, give every
+- Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`, `RotatedShape`) are `@Keep`, give every
   field a default (so Gson uses the no-arg constructor) and store plain numbers, not Compose value
   classes.
 - Animated sizes, paddings and corner radii must be clamped (`coerceAtLeast(0.dp)`) before they
@@ -63,7 +63,8 @@ Rules for fork work:
     One-time legacy migration (`projects_migrated_v1` in `canvas_fork_prefs`).
   - `PageContent.kt`: `PageContent` (strokes, texts, measurements, images), `PlacedImage` (a photo
     and its world rectangle), `attachedTo`/`moveAttached` (drawings on a photo follow it),
-    `placeNewImage`, `Measurement`, `MeasureUnit`, `MeasureFormat` (parsing, formatting, length
+    `placeNewImage`, `RotatedShape` (a rectangle/triangle drawn on a turned canvas: center, size,
+    angle; drawn with upstream's `drawShape` inside a rotation), `Measurement`, `MeasureUnit`, `MeasureFormat` (parsing, formatting, length
     estimates), `toUpstreamModel` for `.canvas` export (first photo only). Pages saved before
     multiple photos have no `images`; `ProjectRepository.loadContent` turns `photoFile` into one.
   - `PhotoStore.kt`: imports photos (camera/picker) upright and capped at 2560 px into
@@ -82,15 +83,21 @@ Rules for fork work:
 - `fork/ui/PageRenderer.kt`: draws a page (photos, strokes, text, measurements) for the canvas,
   thumbnails and the shared image; `renderPage` makes a cropped bitmap.
 - `fork/ui/MeasureLabel.kt`: where a measurement's label goes (on the line, or beside it when the
-  line is too short to show past it); used for drawing, tapping and bounds.
+  line is too short to show past it; upright on screen even on a turned canvas); used for
+  drawing, tapping and bounds.
 - `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
 - `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's `ToolType` + `MEASURE`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
   tool, two fingers pinch-zoom/pan, two/three-finger taps undo/redo, palm ignored while a stylus
   draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one,
-  move tool: drag = pan, tap a photo = select it, drag it / its corner = move / resize it.
-- `fork/ui/CanvasViewportState.kt`: zoom/pan camera (screen = world * scale + offset) with a
-  "home" view (a photo fitted between the toolbars) that reset-zoom returns to.
+  move tool: drag = pan, tap a photo = select it, drag it / its corner = move / resize it;
+  measure tool: drag an end dot / the line = move that end / the whole measurement. Two fingers
+  also twist to turn the canvas (snaps to quarter turns); the page is drawn inside the turned
+  frame, rectangles/triangles drawn while turned become `RotatedShape`s.
+- `fork/ui/CanvasViewportState.kt`: zoom/pan/turn camera
+  (screen = rotate(world * scale, rotation) + offset) with a "home" view (photos fitted between
+  the toolbars, level) that tapping the zoom badge returns to. Use `toWorld`/`toScreen`/
+  `toWorldDelta` for every conversion; never assume an unrotated mapping.
 - `fork/ui/chrome/`: `ToolDock`, `CanvasTopBar`, `ToolOptionsPanel` (style, size, palette).
 - `fork/ui/dialogs/` (text, `MeasurementDialog`), `fork/ui/theme/` (`ForkTheme`, Material 3
   Expressive), `fork/settings/`.

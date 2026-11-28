@@ -134,6 +134,7 @@ fun CanvasApp(
     val strokes by editor.strokes.collectAsState()
     val texts by editor.texts.collectAsState()
     val measurements by editor.measurements.collectAsState()
+    val shapes by editor.shapes.collectAsState()
     val images by editor.images.collectAsState()
     var selectedImageId by remember { mutableStateOf<Long?>(null) }
     val selectedImage = images.firstOrNull { it.id == selectedImageId }
@@ -399,6 +400,7 @@ fun CanvasApp(
                 strokes = strokes,
                 texts = texts,
                 measurements = measurements.filterNot { it.id == editingMeasurementId },
+                shapes = shapes,
                 pendingMeasurement = pendingMeasurement
                     ?: measurements.firstOrNull { it.id == editingMeasurementId },
                 penWidth = penWidth,
@@ -423,7 +425,8 @@ fun CanvasApp(
                 onImageTransform = { x, y, w -> editor.updateImageTransform(x, y, w) },
                 onImageTransformEnd = { editor.endImageTransform() },
                 onAddStroke = { editor.addStroke(it) },
-                onErase = { erased, textIds, measurementIds -> editor.erase(erased, textIds, measurementIds) },
+                onErase = { erased, textIds, measurementIds, shapeIds -> editor.erase(erased, textIds, measurementIds, shapeIds) },
+                onAddShape = { editor.addShape(it) },
                 onMeasure = { start, end, width, labelSize ->
                     pendingMeasurement = Measurement.of(
                         id = System.currentTimeMillis(),
@@ -435,6 +438,9 @@ fun CanvasApp(
                         labelSize = labelSize
                     )
                 },
+                onMeasurementMoveStart = { editor.beginMeasurementMove(it) },
+                onMeasurementMove = { editor.updateMeasurementMove(it) },
+                onMeasurementMoveEnd = { editor.endMeasurementMove() },
                 onMeasurementTap = { id ->
                     if (id != null) editingMeasurementId = id
                     else message(context.getString(R.string.msg_measure_hint))
@@ -495,6 +501,7 @@ fun CanvasApp(
             canUndo = canUndo,
             canRedo = canRedo,
             zoomPercent = viewport.zoomPercent,
+            rotationDegrees = viewport.rotationDegrees,
             showZoom = viewport.isTransformed,
             sharing = sharing || importingPhoto,
             hasPhoto = images.isNotEmpty(),
@@ -536,7 +543,7 @@ fun CanvasApp(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 76.dp),
+                .padding(top = 124.dp),
             enter = fadeIn() + scaleIn(initialScale = 0.9f),
             exit = fadeOut() + scaleOut(targetScale = 0.9f)
         ) {

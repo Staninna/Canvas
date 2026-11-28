@@ -7,7 +7,11 @@ import androidx.compose.ui.graphics.toArgb
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.model.PenStyle
+import com.sameerasw.canvas.model.ShapeType
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * What a page holds: its photos, strokes, text and measurements, stored as JSON (Gson, same
@@ -20,7 +24,8 @@ data class PageContent(
     val strokes: List<DrawStroke> = emptyList(),
     val texts: List<TextItem> = emptyList(),
     val measurements: List<Measurement> = emptyList(),
-    val images: List<PlacedImage> = emptyList()
+    val images: List<PlacedImage> = emptyList(),
+    val shapes: List<RotatedShape> = emptyList()
 ) {
     /** Gson can leave non-null Kotlin lists null when the JSON says null; never pass that on. */
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
@@ -45,14 +50,74 @@ data class PageContent(
             },
         texts = (texts ?: emptyList()).filter { it != null && it.text != null },
         measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized() },
-        images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f }
+        images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f },
+        shapes = (shapes ?: emptyList()).filter { it != null && it.w > 0f && it.h > 0f && it.angle.isFinite() }
+            .map { it.copy(type = it.type ?: ShapeType.RECTANGLE.name) }
     )
 
     /** No drawing, text or measurements (photos not counted). */
-    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty()
+    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty() && shapes.isEmpty()
 
     /** File name of the first photo, kept in the page row for covers and older code. */
     val coverPhoto: String? get() = images.firstOrNull()?.file
+}
+
+/**
+ * A rectangle or triangle drawn while the canvas was turned: upstream's shapes are always level
+ * with the page, so a turned one is kept here as its center, size and angle (degrees, clockwise),
+ * and drawn with upstream's shape drawer inside that rotation.
+ */
+@Keep
+data class RotatedShape(
+    val id: Long = 0L,
+    val type: String = ShapeType.RECTANGLE.name,
+    val cx: Float = 0f,
+    val cy: Float = 0f,
+    val w: Float = 0f,
+    val h: Float = 0f,
+    val angle: Float = 0f,
+    val argb: Int = 0xFF000000.toInt(),
+    val width: Float = 4f,
+    val filled: Boolean = false
+) {
+    val shapeType: ShapeType get() = ShapeType.entries.firstOrNull { it.name == type } ?: ShapeType.RECTANGLE
+    val center: Offset get() = Offset(cx, cy)
+    val color: Color get() = Color(argb)
+
+    /** [p] in the shape's own unturned frame, relative to its center. */
+    fun toLocal(p: Offset): Offset {
+        val r = Math.toRadians(-angle.toDouble())
+        val c = cos(r).toFloat()
+        val s = sin(r).toFloat()
+        val dx = p.x - cx
+        val dy = p.y - cy
+        return Offset(dx * c - dy * s, dx * s + dy * c)
+    }
+
+    /** The four corners of its box, in page coordinates. */
+    fun corners(): List<Offset> {
+        val r = Math.toRadians(angle.toDouble())
+        val c = cos(r).toFloat()
+        val s = sin(r).toFloat()
+        return listOf(-w / 2 to -h / 2, w / 2 to -h / 2, w / 2 to h / 2, -w / 2 to h / 2).map { (x, y) ->
+            Offset(cx + x * c - y * s, cy + x * s + y * c)
+        }
+    }
+
+    /** Near or on the shape's box (like upstream's hit test for shapes), within [threshold]. */
+    fun hit(p: Offset, threshold: Float): Boolean {
+        val l = toLocal(p)
+        return abs(l.x) <= w / 2 + threshold && abs(l.y) <= h / 2 + threshold
+    }
+
+    /** The outline as corner points (closed: last joins first). */
+    fun outline(): List<Offset> {
+        val k = corners()
+        return if (shapeType == ShapeType.TRIANGLE) {
+            // As upstream draws it: bottom-left, top-middle, bottom-right of the box
+            listOf(k[3], Offset((k[0].x + k[1].x) / 2f, (k[0].y + k[1].y) / 2f), k[2])
+        } else k
+    }
 }
 
 /**
@@ -76,8 +141,13 @@ data class PlacedImage(
 }
 
 /** Which strokes (by index), texts and measurements sit entirely on a photo. */
-data class Attached(val strokes: Set<Int>, val texts: Set<Long>, val measurements: Set<Long>) {
-    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty()
+data class Attached(
+    val strokes: Set<Int>,
+    val texts: Set<Long>,
+    val measurements: Set<Long>,
+    val shapes: Set<Long> = emptySet()
+) {
+    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty() && shapes.isEmpty()
 }
 
 /** Everything drawn entirely on [img]: it moves and scales with the photo. */
@@ -87,7 +157,8 @@ fun PageContent.attachedTo(img: PlacedImage): Attached = Attached(
         pts.isNotEmpty() && pts.all { img.contains(it) }
     }.toSet(),
     texts = texts.filter { img.contains(Offset(it.x, it.y)) }.map { it.id }.toSet(),
-    measurements = measurements.filter { img.contains(it.start) && img.contains(it.end) }.map { it.id }.toSet()
+    measurements = measurements.filter { img.contains(it.start) && img.contains(it.end) }.map { it.id }.toSet(),
+    shapes = shapes.filter { sh -> sh.corners().all { img.contains(it) } }.map { it.id }.toSet()
 )
 
 /**
@@ -117,6 +188,12 @@ fun PageContent.moveAttached(attached: Attached, from: PlacedImage, to: PlacedIm
                 val a = map(m.start)
                 val b = map(m.end)
                 m.copy(x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y, width = m.width * s, labelSize = m.labelSize * s)
+            }
+        },
+        shapes = shapes.map { sh ->
+            if (sh.id !in attached.shapes) sh else {
+                val c = map(sh.center)
+                sh.copy(cx = c.x, cy = c.y, w = sh.w * s, h = sh.h * s, width = sh.width * s)
             }
         }
     )
@@ -304,6 +381,17 @@ fun PageContent.toUpstreamModel(photoUri: String?): com.sameerasw.canvas.CanvasM
                 text = text,
                 size = m.labelSize,
                 color = m.color
+            )
+        }
+    }
+    shapes.forEach { sh ->
+        val pts = sh.outline()
+        pts.indices.forEach { i ->
+            extraStrokes += DrawStroke(
+                points = listOf(pts[i], pts[(i + 1) % pts.size]),
+                color = sh.color,
+                width = sh.width,
+                shapeType = com.sameerasw.canvas.model.ShapeType.LINE
             )
         }
     }

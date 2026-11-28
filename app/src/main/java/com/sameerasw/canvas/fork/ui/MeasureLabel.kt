@@ -62,13 +62,26 @@ object MeasureLabel {
      * Places a label of [width] x [height] for the line [a]-[b] drawn [lineWidth] thick with end
      * ticks reaching [tickHalf] to either side.
      */
-    fun place(a: Offset, b: Offset, width: Float, height: Float, lineWidth: Float, tickHalf: Float): Placement {
+    fun place(
+        a: Offset,
+        b: Offset,
+        width: Float,
+        height: Float,
+        lineWidth: Float,
+        tickHalf: Float,
+        viewRotation: Float = 0f
+    ): Placement {
         val dx = b.x - a.x
         val dy = b.y - a.y
         val len = hypot(dx, dy)
-        var angle = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
+        // Upright as seen on screen: [viewRotation] is how far the canvas is turned
+        var angle = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat() + viewRotation
+        angle %= 360f
+        if (angle > 180f) angle -= 360f
+        if (angle <= -180f) angle += 360f
         if (angle > 90f) angle -= 180f
         if (angle <= -90f) angle += 180f
+        angle -= viewRotation
         val mid = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
 
         // Room needed past each end of the label so the line and both ticks stay clearly visible

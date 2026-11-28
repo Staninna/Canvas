@@ -24,7 +24,7 @@
     <string name="label_color">Color</string>
     <string name="label_style">Style</string>
     <string name="label_size_value">%1$d px</string>
-    <string name="hint_hand">Drag to move around. Tap a photo to select it, then drag it or its corner to move or resize it. Pinch with two fingers to zoom with any tool.</string>
+    <string name="hint_hand">Drag to move around. Tap a photo to select it, then drag it or its corner to move or resize it. Pinch with two fingers to zoom, twist them to turn the canvas (it snaps level); tap the zoom badge to straighten.</string>
     <string name="hint_text">Tap to add text. Tap text to edit it, drag it to move it.</string>
 
     <!-- Top bar -->
@@ -36,6 +36,7 @@
     <string name="action_settings">Settings</string>
     <string name="action_about">About</string>
     <string name="zoom_percent">%1$d%%</string>
+    <string name="zoom_rotation">%1$d%% · %2$d°</string>
     <string name="cd_reset_view">Zoom %1$d%%. Tap to reset the view</string>
 
     <!-- Dialogs and messages -->
@@ -160,7 +161,7 @@
 
     <!-- Measure tool (fork) -->
     <string name="tool_measure">Measure</string>
-    <string name="hint_measure">Drag along an edge to measure it, then type the length. Tap a measurement to change it.</string>
+    <string name="hint_measure">Drag along an edge to measure it, then type the length. Tap a measurement to change it; drag its end dots or its line to move it.</string>
     <string name="msg_measure_hint">Drag along an edge to add a measurement</string>
     <string name="measure_dialog_add_title">Add measurement</string>
     <string name="measure_dialog_edit_title">Edit measurement</string>

@@ -11,6 +11,7 @@ import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.Attached
 import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
+import com.sameerasw.canvas.fork.projects.RotatedShape
 import com.sameerasw.canvas.fork.projects.attachedTo
 import com.sameerasw.canvas.fork.projects.moveAttached
 import com.sameerasw.canvas.fork.projects.placeNewImage
@@ -42,7 +43,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val strokes: List<DrawStroke>,
         val texts: List<TextItem>,
         val measurements: List<Measurement>,
-        val images: List<PlacedImage>
+        val images: List<PlacedImage>,
+        val shapes: List<RotatedShape>
     )
 
     private var projectId: Long = 0L
@@ -59,6 +61,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _measurements = MutableStateFlow<List<Measurement>>(emptyList())
     val measurements = _measurements.asStateFlow()
+
+    private val _shapes = MutableStateFlow<List<RotatedShape>>(emptyList())
+    /** Rectangles and triangles drawn on a turned canvas. */
+    val shapes = _shapes.asStateFlow()
 
     private val _images = MutableStateFlow<List<PlacedImage>>(emptyList())
     /** The page's photos, in drawing order (last on top). */
@@ -130,7 +136,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _texts.value = content.texts
             _measurements.value = content.measurements
             _images.value = content.images
+            _shapes.value = content.shapes
             transform = null
+            movingMeasurement = null
             dirty = false
             _pageId.value = pageId
             pendingPage = null
@@ -163,13 +171,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _images.value)
+    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value)
 
     private fun restore(s: Snapshot) {
         _strokes.value = s.strokes
         _texts.value = s.texts
         _measurements.value = s.measurements
         _images.value = s.images
+        _shapes.value = s.shapes
     }
 
     /** Records the current state for undo, then applies [change] and schedules a save. */
@@ -205,10 +214,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _measurements.value = _measurements.value.filterNot { it.id == id }
     }
 
+    fun addShape(shape: RotatedShape) = edit { _shapes.value = _shapes.value + shape }
+
     /** One eraser swipe: everything it touched goes in one undo step. */
-    fun erase(strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>) {
-        if (strokes.isEmpty() && textIds.isEmpty() && measurementIds.isEmpty()) return
+    fun erase(strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>, shapeIds: Set<Long> = emptySet()) {
+        if (strokes.isEmpty() && textIds.isEmpty() && measurementIds.isEmpty() && shapeIds.isEmpty()) return
         edit {
+            if (shapeIds.isNotEmpty()) _shapes.value = _shapes.value.filterNot { it.id in shapeIds }
             if (strokes.isNotEmpty()) _strokes.value = _strokes.value.filterNot { it in strokes }
             if (textIds.isNotEmpty()) _texts.value = _texts.value.filterNot { it.id in textIds }
             if (measurementIds.isNotEmpty()) {
@@ -285,23 +297,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val width = w.coerceAtLeast(start.w * 0.05f)
         val moved = start.copy(x = x, y = y, w = width, h = width * start.h / start.w)
         val base = t.base
-        val content = PageContent(base.strokes, base.texts, base.measurements, base.images)
+        val content = PageContent(base.strokes, base.texts, base.measurements, base.images, base.shapes)
             .moveAttached(t.attached, start, moved)
         _strokes.value = content.strokes
         _texts.value = content.texts
         _measurements.value = content.measurements
+        _shapes.value = content.shapes
         _images.value = base.images.map { if (it.id == start.id) moved else it }
     }
 
     fun endImageTransform() = finishTransform()
+
+    private var movingMeasurement: Long? = null
+
+    /** Starts moving measurement [id] (an end or the whole line): one undo step for the drag. */
+    fun beginMeasurementMove(id: Long): Boolean {
+        if (_pageId.value == null) return false
+        finishTransform()
+        if (_measurements.value.none { it.id == id }) return false
+        undoStack.addLast(snapshot())
+        if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        redoStack.clear()
+        _canUndo.value = true
+        _canRedo.value = false
+        movingMeasurement = id
+        return true
+    }
+
+    /** The measurement being moved, now at [m]'s position. */
+    fun updateMeasurementMove(m: Measurement) {
+        if (movingMeasurement != m.id) return
+        _measurements.value = _measurements.value.map { if (it.id == m.id) m else it }
+    }
+
+    fun endMeasurementMove() = finishTransform()
 
     /**
      * Ends a photo drag. Any other change (a photo import finishing, undo, an edit) ends it
      * first, so the drag can never overwrite that change with its starting state.
      */
     private fun finishTransform() {
-        if (transform == null) return
+        if (transform == null && movingMeasurement == null) return
         transform = null
+        movingMeasurement = null
         changed()
     }
 
@@ -314,6 +352,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _strokes.value = emptyList()
         _texts.value = emptyList()
         _measurements.value = emptyList()
+        _shapes.value = emptyList()
     }
 
     /** Swaps black and white ink (colored ink stays), like upstream's invert. */
@@ -326,6 +365,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _strokes.value = _strokes.value.map { it.copy(color = flip(it.color)) }
         _texts.value = _texts.value.map { it.copy(color = flip(it.color)) }
         _measurements.value = _measurements.value.map { it.copy(argb = flip(it.color).toArgb()) }
+        _shapes.value = _shapes.value.map { it.copy(argb = flip(it.color).toArgb()) }
     }
 
     fun undo() {
@@ -348,7 +388,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         changed()
     }
 
-    fun currentContent() = PageContent(_strokes.value, _texts.value, _measurements.value, _images.value)
+    fun currentContent() = PageContent(_strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value)
 
     override fun onCleared() {
         flush()

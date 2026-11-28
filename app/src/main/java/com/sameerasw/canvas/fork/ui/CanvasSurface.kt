@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -45,6 +49,7 @@ import com.sameerasw.canvas.model.StylusPoint
 import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.PlacedImage
+import com.sameerasw.canvas.fork.projects.RotatedShape
 import com.sameerasw.canvas.fork.ui.PageRenderer.drawMeasurement
 import com.sameerasw.canvas.fork.ui.PageRenderer.drawPage
 import com.sameerasw.canvas.ui.drawing.BackgroundDrawer
@@ -88,6 +93,12 @@ private enum class GestureMode {
     /** Resizing the selected photo from its corner handle. */
     IMAGE_RESIZE,
 
+    /** Measure tool on an existing measurement, not moved yet: becomes a tap (edit) or a move. */
+    MEASURE_PENDING,
+
+    /** Moving a measurement's end, or the whole measurement. */
+    MEASURE_MOVE,
+
     /** The rest of a gesture we are done with (e.g. a palm resting after the stylus lifted). */
     IGNORE
 }
@@ -105,7 +116,8 @@ private const val MULTI_FINGER_TAP_TIMEOUT_MS = 300L
  * - a second finger landing while a finger stroke is in progress cancels that stroke and zooms
  *   instead; while drawing with a stylus, extra touches (a resting palm) are ignored
  * - text tool: tap to add or edit text, drag a text item to move it, drag elsewhere to pan
- * - measure tool: drag to draw a dimension line, tap one to edit it
+ * - measure tool: drag to draw a dimension line, tap one to edit it, drag its end dot to move
+ *   that end or drag the line / label to move the whole measurement
  * - move tool: drag to pan; tap a photo to select it, then drag it to move it or drag its corner
  *   handle to resize it (drawings on it follow)
  */
@@ -117,6 +129,7 @@ fun CanvasSurface(
     strokes: List<DrawStroke>,
     texts: List<TextItem>,
     measurements: List<Measurement>,
+    shapes: List<RotatedShape>,
     pendingMeasurement: Measurement?,
     penWidth: Float,
     currentColor: Color,
@@ -138,9 +151,13 @@ fun CanvasSurface(
     onImageTransform: (x: Float, y: Float, w: Float) -> Unit,
     onImageTransformEnd: () -> Unit,
     onAddStroke: (DrawStroke) -> Unit,
-    onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>) -> Unit,
+    onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>, shapeIds: Set<Long>) -> Unit,
+    onAddShape: (RotatedShape) -> Unit,
     onMeasure: (start: Offset, end: Offset, width: Float, labelSize: Float) -> Unit,
     onMeasurementTap: (id: Long?) -> Unit,
+    onMeasurementMoveStart: (id: Long) -> Boolean,
+    onMeasurementMove: (Measurement) -> Unit,
+    onMeasurementMoveEnd: () -> Unit,
     onTextTap: (world: Offset, hitTextId: Long?) -> Unit,
     onMoveText: (id: Long, x: Float, y: Float) -> Unit,
     onUndo: () -> Unit,
@@ -165,10 +182,15 @@ fun CanvasSurface(
     val eraserRadius by rememberUpdatedState(eraserRadiusPx)
     val textsNow by rememberUpdatedState(texts)
     val measurementsNow by rememberUpdatedState(measurements)
+    val shapesNow by rememberUpdatedState(shapes)
+    val addShape by rememberUpdatedState(onAddShape)
     val measureWidthNow by rememberUpdatedState(measureWidth)
     val measureLabelNow by rememberUpdatedState(measureLabelSizePx)
     val measure by rememberUpdatedState(onMeasure)
     val measurementTap by rememberUpdatedState(onMeasurementTap)
+    val measureMoveStart by rememberUpdatedState(onMeasurementMoveStart)
+    val measureMove by rememberUpdatedState(onMeasurementMove)
+    val measureMoveEnd by rememberUpdatedState(onMeasurementMoveEnd)
     val imagesNow by rememberUpdatedState(images)
     val selectedNow by rememberUpdatedState(selectedImageId)
     val selectImage by rememberUpdatedState(onSelectImage)
@@ -200,6 +222,7 @@ fun CanvasSurface(
     var erasedStrokes by remember { mutableStateOf<List<DrawStroke>>(emptyList()) }
     var erasedTextIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var erasedMeasurementIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var erasedShapeIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     // The page's photos, decoded once each at a size that lets all of them fit in memory
     // together; when photos are added, the ones already shown are decoded again smaller.
@@ -229,7 +252,7 @@ fun CanvasSurface(
     }
 
     fun hitMeasurement(world: Offset, threshold: Float): Measurement? =
-        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(context, it, world, threshold) }
+        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(context, it, world, threshold, viewport.rotation) }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
         textsNow.lastOrNull { TextBounds.of(context, it).inflate(slop).contains(world) }
@@ -311,20 +334,23 @@ fun CanvasSurface(
                         if (hitStrokes.isNotEmpty()) erasedStrokes = erasedStrokes + hitStrokes
                         if (hitTexts.isNotEmpty()) erasedTextIds = erasedTextIds + hitTexts
                         if (hitMeasurements.isNotEmpty()) erasedMeasurementIds = erasedMeasurementIds + hitMeasurements
-                        if (hitStrokes.isNotEmpty() || hitTexts.isNotEmpty() || hitMeasurements.isNotEmpty()) {
+                        val hitShapes = shapesNow.filter { it.id !in erasedShapeIds && it.hit(world, threshold) }.map { it.id }
+                        if (hitShapes.isNotEmpty()) erasedShapeIds = erasedShapeIds + hitShapes
+                        if (hitStrokes.isNotEmpty() || hitTexts.isNotEmpty() || hitMeasurements.isNotEmpty() || hitShapes.isNotEmpty()) {
                             HapticUtil.performFadeOut(haptics)
                         }
                     }
 
                     fun commitErase() {
-                        if (erasedStrokes.isNotEmpty() || erasedTextIds.isNotEmpty() || erasedMeasurementIds.isNotEmpty()) {
+                        if (erasedStrokes.isNotEmpty() || erasedTextIds.isNotEmpty() || erasedMeasurementIds.isNotEmpty() || erasedShapeIds.isNotEmpty()) {
                             val ids = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DrawStroke, Boolean>())
                             ids.addAll(erasedStrokes)
-                            erase(ids, erasedTextIds, erasedMeasurementIds)
+                            erase(ids, erasedTextIds, erasedMeasurementIds, erasedShapeIds)
                         }
                         erasedStrokes = emptyList()
                         erasedTextIds = emptySet()
                         erasedMeasurementIds = emptySet()
+                        erasedShapeIds = emptySet()
                     }
 
                     fun addPoint(change: PointerInputChange, position: Offset) {
@@ -380,7 +406,35 @@ fun CanvasSurface(
                                 )
                             }
 
-                            ForkTool.SHAPE -> if (moved && points.size >= 2) {
+                            ForkTool.SHAPE -> if (moved && points.size >= 2 && viewport.isRotated &&
+                                (shapeType == ShapeType.RECTANGLE || shapeType == ShapeType.TRIANGLE)
+                            ) {
+                                // On a turned canvas: keep the shape level with the screen, so it
+                                // sits turned on the page
+                                val a = viewport.toScreen(points.first())
+                                val b = viewport.toScreen(points.last())
+                                val w = abs(b.x - a.x) / viewport.scale
+                                val h = abs(b.y - a.y) / viewport.scale
+                                if (w > 0f && h > 0f) {
+                                    val center = viewport.toWorld(Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f))
+                                    // A triangle dragged upward points down, as upstream draws it
+                                    val flip = if (shapeType == ShapeType.TRIANGLE && b.y < a.y) 180f else 0f
+                                    addShape(
+                                        RotatedShape(
+                                            id = System.currentTimeMillis(),
+                                            type = shapeType.name,
+                                            cx = center.x,
+                                            cy = center.y,
+                                            w = w,
+                                            h = h,
+                                            angle = -viewport.rotation + flip,
+                                            argb = color.toArgb(),
+                                            width = shapeWidthNow,
+                                            filled = shapeFilledNow
+                                        )
+                                    )
+                                }
+                            } else if (moved && points.size >= 2) {
                                 addStroke(
                                     DrawStroke(
                                         listOf(points.first(), points.last()),
@@ -426,9 +480,24 @@ fun CanvasSurface(
                     }
                     var imageTransforming = false
 
-                    var mode = when (effectiveTool) {
-                        ForkTool.HAND -> GestureMode.HAND_PENDING
-                        ForkTool.TEXT -> GestureMode.TEXT_PENDING
+                    // Measure tool on a measurement: an end dot moves that end (1 or 2), the line
+                    // or its label moves all of it (0)
+                    val measureGrab: Pair<Measurement, Int>? = if (effectiveTool == ForkTool.MEASURE) {
+                        val reach = handleRadiusPx * 1.8f
+                        measurementsNow.asReversed().firstNotNullOfOrNull { m ->
+                            when {
+                                (viewport.toScreen(m.start) - down.position).getDistance() <= reach -> m to 1
+                                (viewport.toScreen(m.end) - down.position).getDistance() <= reach -> m to 2
+                                else -> null
+                            }
+                        } ?: hitMeasurement(downWorld, slop * 1.5f / viewport.scale)?.let { it to 0 }
+                    } else null
+                    var measureMoving = false
+
+                    var mode = when {
+                        effectiveTool == ForkTool.HAND -> GestureMode.HAND_PENDING
+                        effectiveTool == ForkTool.TEXT -> GestureMode.TEXT_PENDING
+                        measureGrab != null -> GestureMode.MEASURE_PENDING
                         else -> GestureMode.DRAW
                     }
 
@@ -456,6 +525,7 @@ fun CanvasSurface(
                                 erasedStrokes = emptyList()
                                 erasedTextIds = emptySet()
                                 erasedMeasurementIds = emptySet()
+                                erasedShapeIds = emptySet()
                                 clearStroke()
                                 hapticJob?.cancel()
                                 if (drawingNotified) drawingChange(false)
@@ -467,6 +537,11 @@ fun CanvasSurface(
                                 imageEnd()
                                 imageTransforming = false
                             }
+                            if (measureMoving) {
+                                measureMoveEnd()
+                                measureMoving = false
+                            }
+                            viewport.beginGesture()
                             mode = GestureMode.TRANSFORM
                         }
 
@@ -476,9 +551,10 @@ fun CanvasSurface(
                             GestureMode.TRANSFORM -> {
                                 val zoom = event.calculateZoom()
                                 val pan = event.calculatePan()
+                                val twist = event.calculateRotation()
                                 val centroid = event.calculateCentroid(useCurrent = true)
                                 if (centroid != Offset.Unspecified) {
-                                    viewport.transform(centroid, pan, zoom)
+                                    viewport.transform(centroid, pan, zoom, twist)
                                 }
                                 transformTravel += pan.getDistance() +
                                     abs(1f - zoom) * event.calculateCentroidSize(useCurrent = true)
@@ -488,6 +564,31 @@ fun CanvasSurface(
                             GestureMode.PAN -> {
                                 val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
                                 viewport.panBy(c.positionChange())
+                                c.consume()
+                            }
+
+                            GestureMode.MEASURE_PENDING, GestureMode.MEASURE_MOVE -> {
+                                val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
+                                travel += c.positionChange().getDistance()
+                                val grab = measureGrab
+                                if (mode == GestureMode.MEASURE_PENDING && travel > slop * 0.5f && grab != null) {
+                                    if (measureMoveStart(grab.first.id)) {
+                                        measureMoving = true
+                                        mode = GestureMode.MEASURE_MOVE
+                                        HapticUtil.performToggleOn(haptics)
+                                    }
+                                }
+                                if (mode == GestureMode.MEASURE_MOVE && grab != null) {
+                                    val d = viewport.toWorld(c.position) - downWorld
+                                    val m0 = grab.first
+                                    measureMove(
+                                        when (grab.second) {
+                                            1 -> m0.copy(x1 = m0.x1 + d.x, y1 = m0.y1 + d.y)
+                                            2 -> m0.copy(x2 = m0.x2 + d.x, y2 = m0.y2 + d.y)
+                                            else -> m0.copy(x1 = m0.x1 + d.x, y1 = m0.y1 + d.y, x2 = m0.x2 + d.x, y2 = m0.y2 + d.y)
+                                        }
+                                    )
+                                }
                                 c.consume()
                             }
 
@@ -539,7 +640,7 @@ fun CanvasSurface(
                                     }
                                 }
                                 when (mode) {
-                                    GestureMode.TEXT_DRAG -> textDragDelta += delta / viewport.scale
+                                    GestureMode.TEXT_DRAG -> textDragDelta += viewport.toWorldDelta(delta)
                                     GestureMode.PAN -> viewport.panBy(delta)
                                     else -> {}
                                 }
@@ -603,6 +704,17 @@ fun CanvasSurface(
                             HapticUtil.performClick(haptics)
                         }
 
+                        GestureMode.MEASURE_PENDING -> {
+                            // A tap on a measurement edits it
+                            measurementTap(measureGrab?.first?.id)
+                            HapticUtil.performClick(haptics)
+                        }
+
+                        GestureMode.MEASURE_MOVE -> if (measureMoving) {
+                            measureMoveEnd()
+                            measureMoving = false
+                        }
+
                         GestureMode.HAND_PENDING -> {
                             // A tap with the move tool selects the photo under it (or clears it)
                             val hit = imageAt(downWorld)
@@ -653,104 +765,136 @@ fun CanvasSurface(
         val offsetX = viewport.offsetX
         val offsetY = viewport.offsetY
 
-        BackgroundDrawer.drawBackgroundOnCompose(
-            this,
-            canvasBackground,
-            size.width,
-            size.height,
-            scale,
-            offsetX,
-            offsetY
-        )
+        val rotation = viewport.rotation
 
-        fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
+        // Everything on the page is drawn in the page's (possibly turned) frame:
+        // screen = rotate(world * scale, rotation) + offset
+        withTransform({
+            translate(offsetX, offsetY)
+            rotate(rotation, Offset.Zero)
+        }) {
+            // Background pattern over the part of the page that is on screen
+            val corners = listOf(Offset.Zero, Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height))
+                .map { c ->
+                    val r = Math.toRadians(-rotation.toDouble())
+                    val dx = c.x - offsetX
+                    val dy = c.y - offsetY
+                    Offset((dx * kotlin.math.cos(r) - dy * kotlin.math.sin(r)).toFloat(), (dx * kotlin.math.sin(r) + dy * kotlin.math.cos(r)).toFloat())
+                }
+            val minX = corners.minOf { it.x }
+            val minY = corners.minOf { it.y }
+            val maxX = corners.maxOf { it.x }
+            val maxY = corners.maxOf { it.y }
+            translate(minX, minY) {
+                BackgroundDrawer.drawBackgroundOnCompose(this, canvasBackground, maxX - minX, maxY - minY, scale, -minX, -minY)
+            }
 
-        val hidden = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DrawStroke, Boolean>())
-        hidden.addAll(erasedStrokes)
-        drawPage(
-            context = context,
-            strokes = strokes,
-            texts = texts,
-            measurements = measurements,
-            images = images,
-            bitmaps = bitmaps,
-            scale = scale,
-            offsetX = offsetX,
-            offsetY = offsetY,
-            hiddenStrokes = hidden,
-            hiddenTextIds = erasedTextIds,
-            hiddenMeasurementIds = erasedMeasurementIds,
-            draggingTextId = draggingTextId,
-            textDragDelta = textDragDelta
-        )
+            fun screen(p: Offset) = Offset(p.x * scale, p.y * scale)
 
-        // Selected photo: an outline and a corner handle to resize it
-        images.firstOrNull { it.id == selectedImageId }?.let { img ->
-            val tl = screen(Offset(img.x, img.y))
-            val br = screen(Offset(img.right, img.bottom))
-            val outline = Size(br.x - tl.x, br.y - tl.y)
-            drawRect(Color.Black.copy(alpha = 0.35f), tl, outline, style = Stroke(width = 5f))
-            drawRect(selectionColor, tl, outline, style = Stroke(width = 3f))
-            drawCircle(Color.White, handleRadiusPx, br)
-            drawCircle(selectionColor, handleRadiusPx - 3f, br)
-        }
+            val hidden = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DrawStroke, Boolean>())
+            hidden.addAll(erasedStrokes)
+            drawPage(
+                context = context,
+                strokes = strokes,
+                texts = texts,
+                measurements = measurements,
+                images = images,
+                bitmaps = bitmaps,
+                scale = scale,
+                offsetX = 0f,
+                offsetY = 0f,
+                hiddenStrokes = hidden,
+                hiddenTextIds = erasedTextIds,
+                hiddenMeasurementIds = erasedMeasurementIds,
+                draggingTextId = draggingTextId,
+                textDragDelta = textDragDelta,
+                shapes = shapes,
+                hiddenShapeIds = erasedShapeIds,
+                viewRotation = rotation
+            )
 
-        // A measurement waiting for its value in the dialog
-        pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale) }
+            // Selected photo: an outline and a corner handle to resize it
+            images.firstOrNull { it.id == selectedImageId }?.let { img ->
+                val tl = screen(Offset(img.x, img.y))
+                val br = screen(Offset(img.right, img.bottom))
+                val outline = Size(br.x - tl.x, br.y - tl.y)
+                drawRect(Color.Black.copy(alpha = 0.35f), tl, outline, style = Stroke(width = 5f))
+                drawRect(selectionColor, tl, outline, style = Stroke(width = 3f))
+                drawCircle(Color.White, handleRadiusPx, br)
+                drawCircle(selectionColor, handleRadiusPx - 3f, br)
+            }
 
-        // Live preview of the stroke being drawn
-        when (activeTool) {
-            ForkTool.PEN -> if (currentStroke.size >= 2) {
-                if (strokeIsStylus && currentStylusPoints.size >= 2) {
-                    drawPressureSensitiveStroke(
-                        currentStylusPoints.map { it.copy(offset = screen(it.offset)) },
-                        currentColor,
-                        penWidth * scale,
-                        currentPenStyle
-                    )
-                } else {
-                    drawScribbleStroke(
-                        currentStroke.map(::screen),
-                        currentColor,
-                        penWidth * scale,
-                        currentPenStyle
-                    )
+            // A measurement waiting for its value in the dialog
+            pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale, rotation) }
+
+            // Measure tool: a dot on each end shows where to grab to move it
+            if (currentTool == ForkTool.MEASURE) {
+                val r = handleRadiusPx * 0.5f
+                measurements.forEach { m ->
+                    listOf(m.start, m.end).forEach { p ->
+                        val c = screen(p)
+                        drawCircle(Color.White, r, c)
+                        drawCircle(m.color, r - 2.5f, c)
+                    }
                 }
             }
 
-            ForkTool.ARROW -> if (currentStroke.size >= 2) with(StrokeDrawer) {
-                drawArrow(
-                    screen(currentStroke.first()),
-                    screen(currentStroke.last()),
-                    currentColor,
-                    arrowWidth * scale
-                )
-            }
+            // Live preview of the stroke being drawn
+            when (activeTool) {
+                ForkTool.PEN -> if (currentStroke.size >= 2) {
+                    if (strokeIsStylus && currentStylusPoints.size >= 2) {
+                        drawPressureSensitiveStroke(
+                            currentStylusPoints.map { it.copy(offset = screen(it.offset)) },
+                            currentColor,
+                            penWidth * scale,
+                            currentPenStyle
+                        )
+                    } else {
+                        drawScribbleStroke(
+                            currentStroke.map(::screen),
+                            currentColor,
+                            penWidth * scale,
+                            currentPenStyle
+                        )
+                    }
+                }
 
-            ForkTool.SHAPE -> if (currentStroke.size >= 2) with(StrokeDrawer) {
-                drawShape(
-                    screen(currentStroke.first()),
-                    screen(currentStroke.last()),
-                    currentShapeType,
-                    currentColor,
-                    shapeWidth * scale,
-                    shapeFilled
-                )
-            }
+                ForkTool.ARROW -> if (currentStroke.size >= 2) with(StrokeDrawer) {
+                    drawArrow(
+                        screen(currentStroke.first()),
+                        screen(currentStroke.last()),
+                        currentColor,
+                        arrowWidth * scale
+                    )
+                }
 
-            ForkTool.MEASURE -> if (currentStroke.size >= 2) {
-                val a = currentStroke.first()
-                val b = currentStroke.last()
-                drawMeasurement(
-                    context,
-                    Measurement.of(0L, a, b, color = currentColor, width = measureWidth / scale, labelSize = measureLabelSizePx / scale),
-                    screen(a),
-                    screen(b),
-                    scale
-                )
-            }
+                ForkTool.MEASURE -> if (currentStroke.size >= 2) {
+                    val a = currentStroke.first()
+                    val b = currentStroke.last()
+                    drawMeasurement(
+                        context,
+                        Measurement.of(0L, a, b, color = currentColor, width = measureWidth / scale, labelSize = measureLabelSizePx / scale),
+                        screen(a),
+                        screen(b),
+                        scale,
+                        rotation
+                    )
+                }
 
-            else -> {}
+                else -> {}
+            }
+        }
+
+        // Shapes are drawn level with the screen, so on a turned canvas they come out turned
+        if (activeTool == ForkTool.SHAPE && currentStroke.size >= 2) with(StrokeDrawer) {
+            drawShape(
+                viewport.toScreen(currentStroke.first()),
+                viewport.toScreen(currentStroke.last()),
+                currentShapeType,
+                currentColor,
+                shapeWidth * scale,
+                shapeFilled
+            )
         }
 
         // Eraser cursor: a neutral ring that is visible on any background
