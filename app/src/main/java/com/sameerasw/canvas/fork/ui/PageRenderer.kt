@@ -32,12 +32,14 @@ import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
+import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.projects.RotatedShape
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawScribbleStroke
 import com.sameerasw.canvas.ui.drawing.TextDrawer.drawStringWithFont
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -317,6 +319,84 @@ object PageRenderer {
         content.shapes.forEach { sh -> sh.corners().forEach { add(it.x, it.y, sh.width * 3f) } }
         if (left > right || top > bottom) return null
         return Rect(left, top, right, bottom)
+    }
+
+    /** Whether [p] touches stroke [st] closely enough to pick it (page units). */
+    fun strokeHit(st: DrawStroke, p: Offset, threshold: Float): Boolean {
+        val pts = st.points
+        if (pts.isEmpty()) return false
+        val t = threshold + st.width / 2f
+        if (pts.size >= 2 && st.shapeType == com.sameerasw.canvas.model.ShapeType.CIRCLE) {
+            val r = hypot(pts.last().x - pts.first().x, pts.last().y - pts.first().y)
+            val d = hypot(p.x - pts.first().x, p.y - pts.first().y)
+            return if (st.isFilled) d <= r + t else abs(d - r) <= t
+        }
+        if (pts.size >= 2 && (st.shapeType == com.sameerasw.canvas.model.ShapeType.RECTANGLE ||
+                st.shapeType == com.sameerasw.canvas.model.ShapeType.TRIANGLE)
+        ) {
+            val a = pts.first()
+            val b = pts.last()
+            return p.x in (minOf(a.x, b.x) - t)..(maxOf(a.x, b.x) + t) && p.y in (minOf(a.y, b.y) - t)..(maxOf(a.y, b.y) + t)
+        }
+        if (pts.size >= 2 && (st.isArrow || st.shapeType == com.sameerasw.canvas.model.ShapeType.LINE)) {
+            return distanceToSegment(p, pts.first(), pts.last()) <= t
+        }
+        if (pts.size == 1) return hypot(p.x - pts[0].x, p.y - pts[0].y) <= t
+        for (i in 0 until pts.size - 1) if (distanceToSegment(p, pts[i], pts[i + 1]) <= t) return true
+        return false
+    }
+
+    /** The topmost item at [p] (page units): notes and drawings before photos. */
+    fun hitItem(context: Context, content: PageContent, p: Offset, threshold: Float, viewRotation: Float = 0f): ItemRef? {
+        content.measurements.asReversed().firstOrNull { hitsMeasurement(context, it, p, threshold, viewRotation) }
+            ?.let { return ItemRef.Measure(it.id) }
+        content.texts.asReversed().firstOrNull { TextBounds.of(context, it).inflate(threshold).contains(p) }
+            ?.let { return ItemRef.Text(it.id) }
+        content.shapes.asReversed().firstOrNull { it.hit(p, threshold) }?.let { return ItemRef.Shape(it.id) }
+        for (i in content.strokes.indices.reversed()) if (strokeHit(content.strokes[i], p, threshold)) return ItemRef.Stroke(i)
+        content.images.asReversed().firstOrNull { it.contains(p) }?.let { return ItemRef.Image(it.id) }
+        return null
+    }
+
+    /**
+     * The selection box of item [ref] as four corners in page units (top-left, top-right,
+     * bottom-right, bottom-left of the item's own frame), or null if it is gone.
+     */
+    fun outlineOf(context: Context, content: PageContent, ref: ItemRef): List<Offset>? {
+        fun box(l: Float, t: Float, r: Float, b: Float) = listOf(Offset(l, t), Offset(r, t), Offset(r, b), Offset(l, b))
+        return when (ref) {
+            is ItemRef.Stroke -> {
+                val st = content.strokes.getOrNull(ref.index) ?: return null
+                val pts = st.points
+                if (pts.isEmpty()) return null
+                val pad = st.width / 2f + 4f
+                if (pts.size >= 2 && st.shapeType == com.sameerasw.canvas.model.ShapeType.CIRCLE) {
+                    val r = hypot(pts.last().x - pts.first().x, pts.last().y - pts.first().y) + pad
+                    val c = pts.first()
+                    box(c.x - r, c.y - r, c.x + r, c.y + r)
+                } else {
+                    box(pts.minOf { it.x } - pad, pts.minOf { it.y } - pad, pts.maxOf { it.x } + pad, pts.maxOf { it.y } + pad)
+                }
+            }
+            is ItemRef.Text -> {
+                val r = TextBounds.of(context, content.texts.firstOrNull { it.id == ref.id } ?: return null)
+                box(r.left, r.top, r.right, r.bottom)
+            }
+            is ItemRef.Measure -> {
+                val m = content.measurements.firstOrNull { it.id == ref.id } ?: return null
+                val pad = MeasureLabel.tickHalf(m.width, m.labelSize) + m.width
+                box(minOf(m.x1, m.x2) - pad, minOf(m.y1, m.y2) - pad, maxOf(m.x1, m.x2) + pad, maxOf(m.y1, m.y2) + pad)
+            }
+            is ItemRef.Shape -> {
+                val sh = content.shapes.firstOrNull { it.id == ref.id } ?: return null
+                val grown = sh.copy(w = sh.w + sh.width + 8f, h = sh.h + sh.width + 8f)
+                grown.corners()
+            }
+            is ItemRef.Image -> {
+                val img = content.images.firstOrNull { it.id == ref.id } ?: return null
+                box(img.x, img.y, img.right, img.bottom)
+            }
+        }
     }
 
     /** World-space bounds of just the photos, or null when there are none. */

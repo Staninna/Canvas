@@ -22,6 +22,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.material3.IconButton
+import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.ui.safeLaunch
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
@@ -96,6 +103,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.sameerasw.canvas.ui.components.NotesRolePanel
 import com.sameerasw.canvas.fork.ui.chrome.CanvasTopBar
+import com.sameerasw.canvas.fork.ui.chrome.SelectionBar
 import com.sameerasw.canvas.fork.ui.chrome.ToolDock
 import com.sameerasw.canvas.fork.ui.chrome.ToolOptionsPanel
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextInputDialog
@@ -136,8 +144,11 @@ fun CanvasApp(
     val measurements by editor.measurements.collectAsState()
     val shapes by editor.shapes.collectAsState()
     val images by editor.images.collectAsState()
-    var selectedImageId by remember { mutableStateOf<Long?>(null) }
-    val selectedImage = images.firstOrNull { it.id == selectedImageId }
+    // The move tool's selection lives in the editor, so edits and undo keep it consistent
+    val selection by editor.selection.collectAsState()
+    val selectionOutline = remember(selection, strokes, texts, measurements, shapes, images) {
+        selection?.let { PageRenderer.outlineOf(context, editor.currentContent(), it) }
+    }
     val canUndo by editor.canUndo.collectAsState()
     val editCount by editor.editCount.collectAsState()
     var undoSnackStep by remember { mutableStateOf<Int?>(null) }
@@ -251,8 +262,7 @@ fun CanvasApp(
         if (!firstFit) viewport.animateReset()
     }
     // A removed photo cannot stay selected; selection only makes sense with the move tool
-    LaunchedEffect(imageIds) { if (selectedImageId != null && selectedImageId !in imageIds) selectedImageId = null }
-    LaunchedEffect(currentTool) { if (currentTool != ForkTool.HAND) selectedImageId = null }
+    LaunchedEffect(currentTool) { if (currentTool != ForkTool.HAND) editor.select(null) }
 
     // Photos for this page: from the camera or the photo picker (several at once), copied into
     // app storage and placed beside what is already there
@@ -416,14 +426,15 @@ fun CanvasApp(
                 canvasBackground = canvasBackground,
                 fingerGesturesEnabled = fingerGestures,
                 images = images,
-                selectedImageId = selectedImageId,
+                selection = selection,
+                selectionOutline = selectionOutline,
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { canvasViewSize = it },
-                onSelectImage = { selectedImageId = it },
-                onImageTransformStart = { editor.beginImageTransform(it) },
-                onImageTransform = { x, y, w -> editor.updateImageTransform(x, y, w) },
-                onImageTransformEnd = { editor.endImageTransform() },
+                onSelect = { editor.select(it) },
+                onSelectionTransformStart = { editor.beginItemTransform() },
+                onSelectionTransform = { editor.updateItemTransform(it) },
+                onSelectionTransformEnd = { editor.endItemTransform() },
                 onAddStroke = { editor.addStroke(it) },
                 onErase = { erased, textIds, measurementIds, shapeIds -> editor.erase(erased, textIds, measurementIds, shapeIds) },
                 onAddShape = { editor.addShape(it) },
@@ -518,7 +529,7 @@ fun CanvasApp(
             },
             onArrangePhotos = {
                 currentTool = ForkTool.HAND
-                selectedImageId = images.lastOrNull()?.id
+                images.lastOrNull()?.let { editor.select(ItemRef.Image(it.id)) }
                 message(context.getString(R.string.msg_arrange_photos_hint))
             },
             onExportFile = {
@@ -536,43 +547,6 @@ fun CanvasApp(
                 .align(Alignment.TopCenter)
                 .graphicsLayer { alpha = chromeAlpha }
         )
-
-        // Actions for the selected photo (move tool): remove it, or finish
-        AnimatedVisibility(
-            visible = selectedImage != null,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 124.dp),
-            enter = fadeIn() + scaleIn(initialScale = 0.9f),
-            exit = fadeOut() + scaleOut(targetScale = 0.9f)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 6.dp,
-                tonalElevation = 2.dp
-            ) {
-                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        selectedImageId?.let { id ->
-                            editor.removeImage(id)
-                            selectedImageId = null
-                            message(context.getString(R.string.msg_photo_removed), undoable = true)
-                        }
-                    }) {
-                        Icon(painterResource(R.drawable.rounded_delete_24), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.action_remove_photo), color = MaterialTheme.colorScheme.error)
-                    }
-                    TextButton(onClick = { selectedImageId = null }) {
-                        Icon(painterResource(R.drawable.rounded_check_24), null, Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.action_done))
-                    }
-                }
-            }
-        }
 
         Column(
             Modifier
@@ -634,6 +608,45 @@ fun CanvasApp(
                     onEraserSizeChange = { eraserSize = it },
                     onMeasureWidthChange = { measureWidth = it },
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Actions for the selected item (move tool)
+            AnimatedVisibility(
+                visible = selection != null,
+                modifier = Modifier.padding(bottom = 10.dp),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f, transformOrigin = TransformOrigin(0.5f, 1f)),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f, transformOrigin = TransformOrigin(0.5f, 1f))
+            ) {
+                val sel = selection
+                SelectionBar(
+                    canEdit = sel is ItemRef.Text || sel is ItemRef.Measure,
+                    canRecolor = sel?.canRecolor == true,
+                    canDuplicate = sel != null && sel !is ItemRef.Image,
+                    color = currentColor,
+                    onEdit = {
+                        when (sel) {
+                            is ItemRef.Text -> texts.firstOrNull { it.id == sel.id }?.let { t ->
+                                selectedTextId = t.id
+                                pendingTextValue = t.text
+                                pendingTextPosition = Offset(t.x, t.y)
+                                showTextDialog = true
+                            }
+                            is ItemRef.Measure -> editingMeasurementId = sel.id
+                            else -> {}
+                        }
+                    },
+                    onRecolor = { editor.recolorSelected(currentColor) },
+                    onDuplicate = {
+                        val d = with(density) { 24.dp.toPx() } / viewport.scale
+                        editor.duplicateSelected(Offset(d, d))
+                    },
+                    onDelete = {
+                        val wasPhoto = sel is ItemRef.Image
+                        editor.deleteSelected()
+                        message(context.getString(if (wasPhoto) R.string.msg_photo_removed else R.string.msg_item_deleted), undoable = true)
+                    },
+                    onDone = { editor.select(null) }
                 )
             }
 

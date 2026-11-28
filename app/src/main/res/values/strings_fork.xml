@@ -2,7 +2,7 @@
 <!-- Strings used only by the fork UI (com.sameerasw.canvas.fork). Kept apart from strings.xml so upstream syncs merge cleanly. -->
 <resources>
     <!-- Tools -->
-    <string name="tool_hand">Move</string>
+    <string name="tool_hand">Select and move</string>
     <string name="tool_pen">Pen</string>
     <string name="tool_arrow">Arrow</string>
     <string name="tool_shape">Shape</string>
@@ -24,7 +24,7 @@
     <string name="label_color">Color</string>
     <string name="label_style">Style</string>
     <string name="label_size_value">%1$d px</string>
-    <string name="hint_hand">Drag to move around. Tap a photo to select it, then drag it or its corner to move or resize it. Pinch with two fingers to zoom, twist them to turn the canvas (it snaps level); tap the zoom badge to straighten.</string>
+    <string name="hint_hand">Drag to move around. Tap anything to select it: drag it to move, drag the corner dot to resize, drag the dot above it to turn it. Pinch with two fingers to zoom, twist them to turn the canvas; tap the zoom badge to straighten.</string>
     <string name="hint_text">Tap to add text. Tap text to edit it, drag it to move it.</string>
 
     <!-- Top bar -->
@@ -129,7 +129,11 @@
     <string name="action_add_photos">Add photos</string>
     <string name="action_arrange_photos">Move or resize photos</string>
     <string name="action_done">Done</string>
-    <string name="msg_arrange_photos_hint">Tap a photo to select it, drag it to move, drag its corner to resize</string>
+    <string name="action_recolor">Use the current colour</string>
+    <string name="action_colour_short">Colour</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="msg_item_deleted">Deleted</string>
+    <string name="msg_arrange_photos_hint">Tap a photo or drawing to select it, drag it to move, drag its corner to resize</string>
     <string name="action_choose_photos">Choose photos</string>
     <string name="action_blank_page">Blank page</string>
     <string name="add_page_camera_desc">Snap the fabric, pattern or piece</string>

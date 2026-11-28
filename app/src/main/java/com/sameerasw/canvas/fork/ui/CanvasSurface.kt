@@ -46,7 +46,10 @@ import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
 import com.sameerasw.canvas.model.StylusPoint
+import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.projects.Measurement
+import com.sameerasw.canvas.fork.projects.PageContent
+import com.sameerasw.canvas.fork.projects.Similarity
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.projects.RotatedShape
@@ -87,11 +90,14 @@ private enum class GestureMode {
     /** Move tool, finger down but not moved yet: becomes a tap (select a photo), a photo drag or a pan. */
     HAND_PENDING,
 
-    /** Moving the selected photo. */
-    IMAGE_MOVE,
+    /** Moving the selected item. */
+    ITEM_MOVE,
 
-    /** Resizing the selected photo from its corner handle. */
-    IMAGE_RESIZE,
+    /** Resizing the selected item from its corner handle. */
+    ITEM_SCALE,
+
+    /** Turning the selected item with the handle above it. */
+    ITEM_ROTATE,
 
     /** Measure tool on an existing measurement, not moved yet: becomes a tap (edit) or a move. */
     MEASURE_PENDING,
@@ -118,8 +124,8 @@ private const val MULTI_FINGER_TAP_TIMEOUT_MS = 300L
  * - text tool: tap to add or edit text, drag a text item to move it, drag elsewhere to pan
  * - measure tool: drag to draw a dimension line, tap one to edit it, drag its end dot to move
  *   that end or drag the line / label to move the whole measurement
- * - move tool: drag to pan; tap a photo to select it, then drag it to move it or drag its corner
- *   handle to resize it (drawings on it follow)
+ * - move tool: drag to pan; tap anything (stroke, shape, text, measurement, photo) to select it,
+ *   then drag it to move it, drag its corner handle to resize it or the handle above it to turn it
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -144,12 +150,13 @@ fun CanvasSurface(
     canvasBackground: SettingsRepository.CanvasBackgroundType,
     fingerGesturesEnabled: Boolean,
     images: List<PlacedImage>,
-    selectedImageId: Long?,
+    selection: ItemRef?,
+    selectionOutline: List<Offset>?,
     modifier: Modifier = Modifier,
-    onSelectImage: (Long?) -> Unit,
-    onImageTransformStart: (Long) -> Boolean,
-    onImageTransform: (x: Float, y: Float, w: Float) -> Unit,
-    onImageTransformEnd: () -> Unit,
+    onSelect: (ItemRef?) -> Unit,
+    onSelectionTransformStart: () -> Boolean,
+    onSelectionTransform: (Similarity) -> Unit,
+    onSelectionTransformEnd: () -> Unit,
     onAddStroke: (DrawStroke) -> Unit,
     onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>, shapeIds: Set<Long>) -> Unit,
     onAddShape: (RotatedShape) -> Unit,
@@ -166,7 +173,8 @@ fun CanvasSurface(
     onStylusButtonPressed: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    val selectionColor = MaterialTheme.colorScheme.primary
+    // A strong blue reads on white handles, dark canvases and photos alike
+    val selectionColor = Color(0xFF1B6EF3)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -192,11 +200,19 @@ fun CanvasSurface(
     val measureMove by rememberUpdatedState(onMeasurementMove)
     val measureMoveEnd by rememberUpdatedState(onMeasurementMoveEnd)
     val imagesNow by rememberUpdatedState(images)
-    val selectedNow by rememberUpdatedState(selectedImageId)
-    val selectImage by rememberUpdatedState(onSelectImage)
-    val imageStart by rememberUpdatedState(onImageTransformStart)
-    val imageTransform by rememberUpdatedState(onImageTransform)
-    val imageEnd by rememberUpdatedState(onImageTransformEnd)
+    val selectionNow by rememberUpdatedState(selection)
+    val outlineNow by rememberUpdatedState(selectionOutline)
+    val select by rememberUpdatedState(onSelect)
+    val itemStart by rememberUpdatedState(onSelectionTransformStart)
+    val itemTransform by rememberUpdatedState(onSelectionTransform)
+    val itemEnd by rememberUpdatedState(onSelectionTransformEnd)
+    val uiDensity = LocalDensity.current
+    val rotateHandleGapPx = with(uiDensity) { 34.dp.toPx() }
+    val selectionPadPx = with(uiDensity) { 10.dp.toPx() }
+    val cornerHalfPx = with(uiDensity) { 6.dp.toPx() }
+    val rotateRadiusPx = with(uiDensity) { 15.dp.toPx() }
+    val touchReachPx = with(uiDensity) { 26.dp.toPx() }
+    val onePx = with(uiDensity) { 1.dp.toPx() }
     val handleRadiusPx = with(LocalDensity.current) { 14.dp.toPx() }
     val fingerGestures by rememberUpdatedState(fingerGesturesEnabled)
     val addStroke by rememberUpdatedState(onAddStroke)
@@ -244,11 +260,47 @@ fun CanvasSurface(
         }
     }
 
-    fun imageAt(world: Offset): PlacedImage? = imagesNow.lastOrNull { it.contains(world) }
+    fun pageNow() = PageContent(strokesNow, textsNow, measurementsNow, imagesNow, shapesNow)
 
-    fun onResizeHandle(img: PlacedImage, screen: Offset): Boolean {
-        val corner = viewport.toScreen(Offset(img.right, img.bottom))
-        return (corner - screen).getDistance() <= handleRadiusPx * 2f
+    fun outlineCenter(o: List<Offset>) = Offset(o.sumOf { it.x.toDouble() }.toFloat() / o.size, o.sumOf { it.y.toDouble() }.toFloat() / o.size)
+
+    /**
+     * The selection box on screen: the item's box (page corners [o]) grown by a fixed margin on
+     * screen, so it never hugs the item, plus where the turn handle sits above its top edge.
+     */
+    class SelectionGeometry(val corners: List<Offset>, val topMid: Offset, val rotate: Offset, val center: Offset)
+
+    fun selectionGeometry(o: List<Offset>): SelectionGeometry {
+        val sc = o.map { viewport.toScreen(it) }
+        fun unit(v: Offset): Offset {
+            val l = v.getDistance()
+            return if (l < 0.001f) Offset.Zero else v / l
+        }
+        var ux = unit(sc[1] - sc[0])
+        var uy = unit(sc[3] - sc[0])
+        // A box that is flat in one direction (a straight line) still gets a proper frame
+        if (ux == Offset.Zero && uy == Offset.Zero) { ux = Offset(1f, 0f); uy = Offset(0f, 1f) }
+        if (ux == Offset.Zero) ux = Offset(uy.y, -uy.x)
+        if (uy == Offset.Zero) uy = Offset(-ux.y, ux.x)
+        val signs = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f)
+        val corners = sc.mapIndexed { i, p -> p + ux * (signs[i].first * selectionPadPx) + uy * (signs[i].second * selectionPadPx) }
+        val center = Offset(corners.sumOf { it.x.toDouble() }.toFloat() / 4f, corners.sumOf { it.y.toDouble() }.toFloat() / 4f)
+        val topMid = (corners[0] + corners[1]) / 2f
+        return SelectionGeometry(corners, topMid, topMid - uy * rotateHandleGapPx, center)
+    }
+
+    /** Whether the screen point [p] is inside the (possibly turned) quad [q]. */
+    fun insideQuad(q: List<Offset>, p: Offset): Boolean {
+        var sign = 0f
+        for (i in 0 until 4) {
+            val a = q[i]
+            val b = q[(i + 1) % 4]
+            val cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+            if (cross != 0f) {
+                if (sign == 0f) sign = kotlin.math.sign(cross) else if (kotlin.math.sign(cross) != sign) return false
+            }
+        }
+        return true
     }
 
     fun hitMeasurement(world: Offset, threshold: Float): Measurement? =
@@ -471,13 +523,19 @@ fun CanvasSurface(
                     }
 
                     // Move tool on the selected photo: its corner resizes it, the rest moves it
-                    val selected = if (effectiveTool == ForkTool.HAND) imagesNow.firstOrNull { it.id == selectedNow } else null
-                    val imageGrab = when {
-                        selected == null -> null
-                        onResizeHandle(selected, down.position) -> GestureMode.IMAGE_RESIZE
-                        selected.contains(downWorld) -> GestureMode.IMAGE_MOVE
+                    val selOutline = if (effectiveTool == ForkTool.HAND && selectionNow != null) outlineNow else null
+                    val selRef = selectionNow
+                    val geo = if (selOutline != null && selOutline.size == 4) selectionGeometry(selOutline) else null
+                    // Handles have a touch area larger than they look; corners resize, the dot
+                    // above turns, inside the box moves
+                    val itemGrab = when {
+                        geo == null || selRef == null -> null
+                        selRef.canRotate && (geo.rotate - down.position).getDistance() <= touchReachPx -> GestureMode.ITEM_ROTATE
+                        geo.corners.any { (it - down.position).getDistance() <= touchReachPx } -> GestureMode.ITEM_SCALE
+                        insideQuad(geo.corners, down.position) -> GestureMode.ITEM_MOVE
                         else -> null
                     }
+                    val pivot = geo?.let { viewport.toWorld(it.center) } ?: downWorld
                     var imageTransforming = false
 
                     // Measure tool on a measurement: an end dot moves that end (1 or 2), the line
@@ -534,7 +592,7 @@ fun CanvasSurface(
                             draggingTextId = null
                             textDragDelta = Offset.Zero
                             if (imageTransforming) {
-                                imageEnd()
+                                itemEnd()
                                 imageTransforming = false
                             }
                             if (measureMoving) {
@@ -597,10 +655,10 @@ fun CanvasSurface(
                                 val delta = c.positionChange()
                                 travel += delta.getDistance()
                                 if (travel > slop) {
-                                    mode = if (imageGrab != null && selected != null && imageStart(selected.id)) {
+                                    mode = if (itemGrab != null && itemStart()) {
                                         imageTransforming = true
                                         HapticUtil.performToggleOn(haptics)
-                                        imageGrab
+                                        itemGrab
                                     } else {
                                         viewport.panBy(c.position - down.position)
                                         GestureMode.PAN
@@ -609,17 +667,24 @@ fun CanvasSurface(
                                 c.consume()
                             }
 
-                            GestureMode.IMAGE_MOVE, GestureMode.IMAGE_RESIZE -> {
+                            GestureMode.ITEM_MOVE, GestureMode.ITEM_SCALE, GestureMode.ITEM_ROTATE -> {
                                 val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
-                                val start = selected
-                                if (start != null) {
-                                    val pw = viewport.toWorld(c.position)
-                                    if (mode == GestureMode.IMAGE_MOVE) {
-                                        imageTransform(start.x + pw.x - downWorld.x, start.y + pw.y - downWorld.y, start.w)
-                                    } else {
-                                        val sx = (pw.x - start.x) / start.w
-                                        val sy = (pw.y - start.y) / start.h
-                                        imageTransform(start.x, start.y, start.w * maxOf(sx, sy).coerceAtLeast(0.05f))
+                                val pw = viewport.toWorld(c.position)
+                                when (mode) {
+                                    GestureMode.ITEM_MOVE -> itemTransform(Similarity(pivot, translate = pw - downWorld))
+                                    GestureMode.ITEM_SCALE -> {
+                                        val from = (downWorld - pivot).getDistance().coerceAtLeast(0.001f)
+                                        val s = ((pw - pivot).getDistance() / from).coerceIn(0.05f, 20f)
+                                        itemTransform(Similarity(pivot, scale = s))
+                                    }
+                                    else -> {
+                                        val a0 = kotlin.math.atan2(downWorld.y - pivot.y, downWorld.x - pivot.x)
+                                        val a1 = kotlin.math.atan2(pw.y - pivot.y, pw.x - pivot.x)
+                                        var deg = Math.toDegrees((a1 - a0).toDouble()).toFloat()
+                                        // Snap to 45 degree steps when close
+                                        val snapped = Math.round(deg / 45f) * 45f
+                                        if (abs(deg - snapped) < 4f) deg = snapped
+                                        itemTransform(Similarity(pivot, rotate = deg))
                                     }
                                 }
                                 c.consume()
@@ -716,14 +781,14 @@ fun CanvasSurface(
                         }
 
                         GestureMode.HAND_PENDING -> {
-                            // A tap with the move tool selects the photo under it (or clears it)
-                            val hit = imageAt(downWorld)
-                            if (hit?.id != selectedNow) HapticUtil.performClick(haptics)
-                            selectImage(hit?.id)
+                            // A tap with the move tool selects what is under it (or clears it)
+                            val hit = PageRenderer.hitItem(context, pageNow(), downWorld, slop / viewport.scale, viewport.rotation)
+                            if (hit != selectionNow) HapticUtil.performClick(haptics)
+                            select(hit)
                         }
 
-                        GestureMode.IMAGE_MOVE, GestureMode.IMAGE_RESIZE -> if (imageTransforming) {
-                            imageEnd()
+                        GestureMode.ITEM_MOVE, GestureMode.ITEM_SCALE, GestureMode.ITEM_ROTATE -> if (imageTransforming) {
+                            itemEnd()
                             imageTransforming = false
                         }
 
@@ -813,28 +878,18 @@ fun CanvasSurface(
                 viewRotation = rotation
             )
 
-            // Selected photo: an outline and a corner handle to resize it
-            images.firstOrNull { it.id == selectedImageId }?.let { img ->
-                val tl = screen(Offset(img.x, img.y))
-                val br = screen(Offset(img.right, img.bottom))
-                val outline = Size(br.x - tl.x, br.y - tl.y)
-                drawRect(Color.Black.copy(alpha = 0.35f), tl, outline, style = Stroke(width = 5f))
-                drawRect(selectionColor, tl, outline, style = Stroke(width = 3f))
-                drawCircle(Color.White, handleRadiusPx, br)
-                drawCircle(selectionColor, handleRadiusPx - 3f, br)
-            }
-
             // A measurement waiting for its value in the dialog
             pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale, rotation) }
 
             // Measure tool: a dot on each end shows where to grab to move it
             if (currentTool == ForkTool.MEASURE) {
-                val r = handleRadiusPx * 0.5f
+                val r = handleRadiusPx * 0.42f
                 measurements.forEach { m ->
                     listOf(m.start, m.end).forEach { p ->
                         val c = screen(p)
+                        drawCircle(Color.Black.copy(alpha = 0.3f), r + onePx, c)
                         drawCircle(Color.White, r, c)
-                        drawCircle(m.color, r - 2.5f, c)
+                        drawCircle(m.color, r * 0.55f, c)
                     }
                 }
             }
@@ -895,6 +950,62 @@ fun CanvasSurface(
                 shapeWidth * scale,
                 shapeFilled
             )
+        }
+
+        // Selected item: a dashed box with breathing room, square handles on the corners to
+        // resize and, for things that can turn, a round turn handle above it. Drawn on screen at
+        // a fixed size, with a dark halo so it reads on any photo.
+        val selO = selectionOutline
+        if (selection != null && selO != null && selO.size == 4) {
+            val geo = selectionGeometry(selO)
+            val box = androidx.compose.ui.graphics.Path().apply {
+                moveTo(geo.corners[0].x, geo.corners[0].y)
+                for (i in 1..3) lineTo(geo.corners[i].x, geo.corners[i].y)
+                close()
+            }
+            val halo = Color.Black.copy(alpha = 0.35f)
+            drawPath(box, halo, style = Stroke(width = onePx * 3.5f))
+            drawPath(
+                box,
+                Color.White,
+                style = Stroke(width = onePx * 1.5f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(onePx * 6f, onePx * 4f)))
+            )
+            if (selection.canRotate) {
+                drawLine(halo, geo.topMid, geo.rotate, onePx * 3.5f)
+                drawLine(Color.White, geo.topMid, geo.rotate, onePx * 1.5f)
+                drawCircle(halo, rotateRadiusPx + onePx * 1.5f, geo.rotate)
+                drawCircle(Color.White, rotateRadiusPx, geo.rotate)
+                // A turning arrow
+                val r = rotateRadiusPx * 0.5f
+                drawArc(
+                    color = selectionColor,
+                    startAngle = -60f,
+                    sweepAngle = 280f,
+                    useCenter = false,
+                    topLeft = Offset(geo.rotate.x - r, geo.rotate.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(width = onePx * 2f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                )
+                val tip = Offset(
+                    geo.rotate.x + r * kotlin.math.cos(Math.toRadians(-60.0)).toFloat(),
+                    geo.rotate.y + r * kotlin.math.sin(Math.toRadians(-60.0)).toFloat()
+                )
+                val head = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(tip.x + onePx * 4f, tip.y - onePx * 1f)
+                    lineTo(tip.x - onePx * 1f, tip.y - onePx * 4.5f)
+                    lineTo(tip.x - onePx * 0.5f, tip.y + onePx * 2.5f)
+                    close()
+                }
+                drawPath(head, selectionColor)
+            }
+            geo.corners.forEach { c ->
+                val tl = Offset(c.x - cornerHalfPx, c.y - cornerHalfPx)
+                val sz = Size(cornerHalfPx * 2f, cornerHalfPx * 2f)
+                val radius = androidx.compose.ui.geometry.CornerRadius(onePx * 3f)
+                drawRoundRect(halo, Offset(tl.x - onePx, tl.y - onePx), Size(sz.width + onePx * 2f, sz.height + onePx * 2f), androidx.compose.ui.geometry.CornerRadius(onePx * 4f))
+                drawRoundRect(Color.White, tl, sz, radius)
+                drawRoundRect(selectionColor, tl, sz, radius, style = Stroke(width = onePx * 2f))
+            }
         }
 
         // Eraser cursor: a neutral ring that is visible on any background

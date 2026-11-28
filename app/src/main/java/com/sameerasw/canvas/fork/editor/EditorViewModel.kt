@@ -8,7 +8,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.fork.projects.Measurement
+import androidx.compose.ui.geometry.Offset
 import com.sameerasw.canvas.fork.projects.Attached
+import com.sameerasw.canvas.fork.projects.ItemRef
+import com.sameerasw.canvas.fork.projects.Similarity
+import com.sameerasw.canvas.fork.projects.duplicateItem
+import com.sameerasw.canvas.fork.projects.has
+import com.sameerasw.canvas.fork.projects.recolorItem
+import com.sameerasw.canvas.fork.projects.removeItem
+import com.sameerasw.canvas.fork.projects.transformItem
 import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.projects.RotatedShape
@@ -69,6 +77,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _images = MutableStateFlow<List<PlacedImage>>(emptyList())
     /** The page's photos, in drawing order (last on top). */
     val images = _images.asStateFlow()
+
+    private val _selection = MutableStateFlow<ItemRef?>(null)
+    /** The item selected with the move tool, if any. */
+    val selection = _selection.asStateFlow()
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo = _canUndo.asStateFlow()
@@ -139,6 +151,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _shapes.value = content.shapes
             transform = null
             movingMeasurement = null
+            itemTransform = null
+            _selection.value = null
             dirty = false
             _pageId.value = pageId
             pendingPage = null
@@ -181,13 +195,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _shapes.value = s.shapes
     }
 
-    /** Records the current state for undo, then applies [change] and schedules a save. */
-    private inline fun edit(change: () -> Unit) {
+    /**
+     * Records the current state for undo, then applies [change] and schedules a save. The
+     * selection is dropped unless [keepSelection] (its reference may no longer fit the page).
+     */
+    private inline fun edit(keepSelection: Boolean = false, change: () -> Unit) {
         if (_pageId.value == null) return
         finishTransform()
         undoStack.addLast(snapshot())
         if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         redoStack.clear()
+        if (!keepSelection) _selection.value = null
         change()
         _canUndo.value = true
         _canRedo.value = false
@@ -337,10 +355,90 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      * first, so the drag can never overwrite that change with its starting state.
      */
     private fun finishTransform() {
-        if (transform == null && movingMeasurement == null) return
+        if (transform == null && movingMeasurement == null && itemTransform == null) return
         transform = null
         movingMeasurement = null
+        itemTransform = null
         changed()
+    }
+
+    // ---- Selecting and editing any item (move tool) ----
+
+    /** Selects [ref] (or nothing). */
+    fun select(ref: ItemRef?) {
+        if (ref != null && !currentContent().has(ref)) return
+        _selection.value = ref
+    }
+
+    private fun apply(c: PageContent) {
+        _strokes.value = c.strokes
+        _texts.value = c.texts
+        _measurements.value = c.measurements
+        _shapes.value = c.shapes
+        _images.value = c.images
+    }
+
+    private class ItemTransform(val base: PageContent, val ref: ItemRef, val newShapeId: Long)
+    private var itemTransform: ItemTransform? = null
+
+    /** Starts moving, scaling or turning the selected item: one undo step for the drag. */
+    fun beginItemTransform(): Boolean {
+        val ref = _selection.value ?: return false
+        if (ref is ItemRef.Image) return beginImageTransform(ref.id)
+        if (_pageId.value == null || !currentContent().has(ref)) return false
+        finishTransform()
+        undoStack.addLast(snapshot())
+        if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        redoStack.clear()
+        _canUndo.value = true
+        _canRedo.value = false
+        val newId = (_shapes.value.maxOfOrNull { it.id } ?: 0L).coerceAtLeast(System.currentTimeMillis()) + 1L
+        itemTransform = ItemTransform(currentContent(), ref, newId)
+        return true
+    }
+
+    /** The selected item, moved, scaled and turned by [t] from where the drag started. */
+    fun updateItemTransform(t: Similarity) {
+        val img = transform
+        if (img != null) {
+            // Photos stay level; drawings on them follow (see beginImageTransform)
+            val start = img.start
+            val tl = Similarity(t.pivot, t.translate, t.scale).map(Offset(start.x, start.y))
+            updateImageTransform(tl.x, tl.y, start.w * t.scale)
+            return
+        }
+        val it = itemTransform ?: return
+        val (content, ref) = it.base.transformItem(it.ref, t, it.newShapeId)
+        apply(content)
+        _selection.value = ref
+    }
+
+    fun endItemTransform() = finishTransform()
+
+    /** Deletes the selected item. */
+    fun deleteSelected() {
+        val ref = _selection.value ?: return
+        if (!currentContent().has(ref)) return
+        edit { apply(currentContent().removeItem(ref)) }
+    }
+
+    /** Copies the selected item a little to the side and selects the copy. */
+    fun duplicateSelected(offset: Offset) {
+        val ref = _selection.value ?: return
+        if (ref is ItemRef.Image || !currentContent().has(ref)) return
+        val newId = System.currentTimeMillis()
+        edit(keepSelection = true) {
+            val (content, copyRef) = currentContent().duplicateItem(ref, offset, newId)
+            apply(content)
+            _selection.value = copyRef
+        }
+    }
+
+    /** Gives the selected item [color]. */
+    fun recolorSelected(color: Color) {
+        val ref = _selection.value ?: return
+        if (!ref.canRecolor || !currentContent().has(ref)) return
+        edit(keepSelection = true) { apply(currentContent().recolorItem(ref, color)) }
     }
 
     fun clearPhotoImportFailed() {
@@ -370,6 +468,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undo() {
         finishTransform()
+        _selection.value = null
         val prev = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(snapshot())
         restore(prev)
@@ -380,6 +479,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun redo() {
         finishTransform()
+        _selection.value = null
         val next = redoStack.removeLastOrNull() ?: return
         undoStack.addLast(snapshot())
         restore(next)

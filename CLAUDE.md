@@ -86,12 +86,20 @@ Rules for fork work:
   line is too short to show past it; upright on screen even on a turned canvas); used for
   drawing, tapping and bounds.
 - `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
+- `fork/projects/Items.kt`: `ItemRef`, `Similarity` (move/scale/turn), `transformItem` (a level
+  rectangle/triangle that gets turned becomes a `RotatedShape`), `removeItem`, `duplicateItem`,
+  `recolorItem`. `PageRenderer.hitItem`/`outlineOf` find and frame items.
+- `fork/ui/chrome/SelectionBar.kt`: the actions bar for the selected item (edit, colour,
+  duplicate, delete, done).
 - `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's `ToolType` + `MEASURE`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
   tool, two fingers pinch-zoom/pan, two/three-finger taps undo/redo, palm ignored while a stylus
   draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one,
   move tool: drag = pan, tap a photo = select it, drag it / its corner = move / resize it;
-  measure tool: drag an end dot / the line = move that end / the whole measurement. Two fingers
+  measure tool: drag an end dot / the line = move that end / the whole measurement;
+  select tool (hand): tap any item (`ItemRef`: stroke, text, measurement, turned shape, photo) to
+  select it, drag inside its box / a corner / the turn handle = move / resize / turn (text and
+  photos don't turn). Selection lives in `EditorViewModel` (cleared by edits, undo, redo). Two fingers
   also twist to turn the canvas (snaps to quarter turns); the page is drawn inside the turned
   frame, rectangles/triangles drawn while turned become `RotatedShape`s.
 - `fork/ui/CanvasViewportState.kt`: zoom/pan/turn camera
