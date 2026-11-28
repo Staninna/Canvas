@@ -89,6 +89,15 @@ Rules for fork work:
   labels zoom with the drawing. `PageRenderer.labelLayout` is the one layout used for drawing
   (lines first, labels on top), tapping and bounds.
 - `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
+- `fork/projects/Layers.kt`: per-page layers. `PageContent.layers` (bottom first; pages from before
+  layers get one `Layer.DEFAULT`, id 0), `strokeLayers` (parallel to `strokes`, so any stroke
+  list change must go through `plusStroke`/`minusStrokes` or keep it aligned), `textLayers`
+  (text id → layer), `layer` on `Measurement`/`RotatedShape`, `photosHidden`/`photosLocked` (photos
+  are their own bottom layer). `renderView()` is what gets drawn, shared and thumbnailed (visible
+  layers, in layer order); `canEdit(ref)` gates selecting, erasing, moving and snapping. Hide/lock
+  are not undo steps; add/rename/move/delete layer are. `EditorViewModel.activeLayer` is where new
+  things go; `canAddToActive()` refuses (and bumps `drawBlocked`, shown as a message) when it is
+  hidden or locked. UI: `fork/ui/chrome/LayersSheet.kt`, opened from the top bar.
 - `fork/projects/Items.kt`: `ItemRef`, `Similarity` (move/scale/turn), `transformItem` (a level
   rectangle/triangle that gets turned becomes a `RotatedShape`), `removeItem`, `duplicateItem`,
   `recolorItem`. `PageRenderer.hitItem`/`outlineOf` find and frame items.
@@ -112,7 +121,8 @@ Rules for fork work:
   (screen = rotate(world * scale, rotation) + offset) with a "home" view (photos fitted between
   the toolbars, level) that tapping the zoom badge returns to. Use `toWorld`/`toScreen`/
   `toWorldDelta` for every conversion; never assume an unrotated mapping.
-- `fork/ui/chrome/`: `ToolDock`, `CanvasTopBar`, `ToolOptionsPanel` (style, size, palette).
+- `fork/ui/chrome/`: `ToolDock`, `CanvasTopBar`, `ToolOptionsPanel` (style, size, palette),
+  `LayersSheet`.
 - `fork/ui/dialogs/` (text, `MeasurementDialog`), `fork/ui/theme/` (`ForkTheme`, Material 3
   Expressive), `fork/settings/`.
 

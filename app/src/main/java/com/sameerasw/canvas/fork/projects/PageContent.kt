@@ -25,14 +25,30 @@ data class PageContent(
     val texts: List<TextItem> = emptyList(),
     val measurements: List<Measurement> = emptyList(),
     val images: List<PlacedImage> = emptyList(),
-    val shapes: List<RotatedShape> = emptyList()
+    val shapes: List<RotatedShape> = emptyList(),
+    /** Drawing layers, bottom first. Empty means one default layer (pages from before layers). */
+    val layers: List<Layer> = emptyList(),
+    /** The layer of each stroke, in the same order as [strokes] (strokes are upstream's class). */
+    val strokeLayers: List<Long> = emptyList(),
+    /** The layer of each text, by text id (text items are upstream's class). */
+    val textLayers: Map<String, Long> = emptyMap(),
+    val photosHidden: Boolean = false,
+    val photosLocked: Boolean = false
 ) {
     /** Gson can leave non-null Kotlin lists null when the JSON says null; never pass that on. */
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
-    fun sanitized(): PageContent = PageContent(
-        // Points are checked as plain objects: a null Offset would throw when unboxed
-        strokes = (strokes ?: emptyList()).filter { it != null && it.points != null && (it.points as List<Any?>).none { p -> p == null } }
-            .map { st ->
+    fun sanitized(): PageContent {
+        val layerList = (layers ?: emptyList()).filter { it != null }.map { it.copy(name = it.name ?: "") }
+            .distinctBy { it.id }.ifEmpty { listOf(Layer.DEFAULT) }
+        val known = layerList.map { it.id }.toSet()
+        val bottom = layerList.first().id
+        fun fix(id: Long?) = if (id != null && id in known) id else bottom
+        val rawStrokes = strokes ?: emptyList()
+        val rawLayers = strokeLayers ?: emptyList()
+        // Keep each stroke's layer next to it while dropping unreadable strokes
+        val kept = rawStrokes.mapIndexedNotNull { i, st ->
+            if (st == null || st.points == null || (st.points as List<Any?>).any { p -> p == null }) null
+            else {
                 // Rebuilt rather than copied: Gson can leave non-null fields (style) null, and
                 // copy() would throw on them
                 val stylus = st.stylusPoints as List<Any?>?
@@ -46,14 +62,25 @@ data class PageContent(
                     isFilled = st.isFilled,
                     stylusPoints = if (stylus != null && stylus.any { it == null }) null else st.stylusPoints,
                     isFromStylus = st.isFromStylus
-                )
-            },
-        texts = (texts ?: emptyList()).filter { it != null && it.text != null },
-        measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized() },
-        images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f },
-        shapes = (shapes ?: emptyList()).filter { it != null && it.w > 0f && it.h > 0f && it.angle.isFinite() }
-            .map { it.copy(type = it.type ?: ShapeType.RECTANGLE.name) }
-    )
+                ) to fix(rawLayers.getOrNull(i))
+            }
+        }
+        val textList = (texts ?: emptyList()).filter { it != null && it.text != null }
+        val rawTextLayers = textLayers ?: emptyMap()
+        return PageContent(
+            strokes = kept.map { it.first },
+            texts = textList,
+            measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized().let { m -> m.copy(layer = fix(m.layer)) } },
+            images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f },
+            shapes = (shapes ?: emptyList()).filter { it != null && it.w > 0f && it.h > 0f && it.angle.isFinite() }
+                .map { it.copy(type = it.type ?: ShapeType.RECTANGLE.name, layer = fix(it.layer)) },
+            layers = layerList,
+            strokeLayers = kept.map { it.second },
+            textLayers = textList.associate { it.id.toString() to fix(rawTextLayers[it.id.toString()]) },
+            photosHidden = photosHidden,
+            photosLocked = photosLocked
+        )
+    }
 
     /** No drawing, text or measurements (photos not counted). */
     val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty() && shapes.isEmpty()
@@ -78,7 +105,8 @@ data class RotatedShape(
     val angle: Float = 0f,
     val argb: Int = 0xFF000000.toInt(),
     val width: Float = 4f,
-    val filled: Boolean = false
+    val filled: Boolean = false,
+    val layer: Long = 0L
 ) {
     val shapeType: ShapeType get() = ShapeType.entries.firstOrNull { it.name == type } ?: ShapeType.RECTANGLE
     val center: Offset get() = Offset(cx, cy)
@@ -249,7 +277,8 @@ data class Measurement(
     /** [KIND_MEASURE] (a dimension with a value) or [KIND_LINE] (a plain line, label optional). */
     val kind: String = KIND_MEASURE,
     /** For a line: an arrowhead at its end. */
-    val arrow: Boolean = false
+    val arrow: Boolean = false,
+    val layer: Long = 0L
 ) {
     val isLine: Boolean get() = kind == KIND_LINE
     val start: Offset get() = Offset(x1, y1)

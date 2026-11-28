@@ -29,6 +29,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.material3.IconButton
 import com.sameerasw.canvas.fork.projects.ItemRef
+import com.sameerasw.canvas.fork.projects.canEdit
+import com.sameerasw.canvas.fork.projects.countOn
+import com.sameerasw.canvas.fork.projects.renderView
+import com.sameerasw.canvas.fork.ui.chrome.LayersSheet
+import com.sameerasw.canvas.fork.ui.chrome.layerName
+import kotlinx.coroutines.flow.drop
 import com.sameerasw.canvas.fork.ui.safeLaunch
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
@@ -150,6 +156,12 @@ fun CanvasApp(
     val selectionOutline = remember(selection, strokes, texts, measurements, shapes, images) {
         selection?.let { PageRenderer.outlineOf(context, editor.currentContent(), it) }
     }
+    // Layers: what is drawn (visible layers, in order) and what may be touched
+    val layerMeta by editor.layerMeta.collectAsState()
+    val activeLayer by editor.activeLayer.collectAsState()
+    val pageContent = remember(strokes, texts, measurements, shapes, images, layerMeta) { editor.currentContent() }
+    val pageView = remember(pageContent) { pageContent.renderView() }
+    var showLayers by remember { mutableStateOf(false) }
     val canUndo by editor.canUndo.collectAsState()
     val editCount by editor.editCount.collectAsState()
     var undoSnackStep by remember { mutableStateOf<Int?>(null) }
@@ -223,18 +235,23 @@ fun CanvasApp(
     BackHandler(enabled = optionsOpen) { optionsOpen = false }
     BackHandler(enabled = !optionsOpen) { onBack() }
 
-    fun message(text: String, undoable: Boolean = false) {
+    fun message(text: String, undoable: Boolean = false, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         val stepAtMessage = editor.editCount.value
         undoSnackStep = if (undoable) stepAtMessage else null
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar(
                 message = text,
-                actionLabel = if (undoable) context.getString(R.string.action_undo) else null,
+                actionLabel = if (undoable) context.getString(R.string.action_undo) else actionLabel,
                 duration = SnackbarDuration.Short
             )
+            if (result != SnackbarResult.ActionPerformed) return@launch
             // Undo only the change this message announced, not something done after it
-            if (result == SnackbarResult.ActionPerformed && editor.editCount.value == stepAtMessage) editor.undo()
+            if (undoable) {
+                if (editor.editCount.value == stepAtMessage) editor.undo()
+            } else {
+                onAction?.invoke()
+            }
         }
     }
 
@@ -275,6 +292,17 @@ fun CanvasApp(
         editor.importPhotos(uris)
         currentTool = ForkTool.MEASURE
     }
+    // Something was not added because the layer being drawn on is hidden or locked
+    LaunchedEffect(editor) {
+        editor.drawBlocked.drop(1).collect {
+            message(
+                context.getString(R.string.msg_layer_blocked),
+                actionLabel = context.getString(R.string.action_layers),
+                onAction = { editor.select(null); showLayers = true }
+            )
+        }
+    }
+
     val unreadable by editor.unreadable.collectAsState()
     LaunchedEffect(unreadable) {
         if (unreadable) message(context.getString(R.string.msg_page_unreadable))
@@ -322,7 +350,8 @@ fun CanvasApp(
 
     val pageBackground = MaterialTheme.colorScheme.background
     fun share() {
-        val content = editor.currentContent()
+        // What you see is what you share: hidden layers stay out
+        val content = editor.currentContent().renderView()
         if (content.isEmpty && content.images.isEmpty()) {
             message(context.getString(R.string.msg_nothing_to_export))
             return
@@ -413,6 +442,9 @@ fun CanvasApp(
                 strokes = strokes,
                 texts = texts,
                 measurements = measurements.filterNot { it.id == editingMeasurementId },
+                view = if (editingMeasurementId == null) pageView
+                else pageView.copy(measurements = pageView.measurements.filterNot { it.id == editingMeasurementId }),
+                canEdit = { pageContent.canEdit(it) },
                 shapes = shapes,
                 pendingMeasurement = pendingMeasurement
                     ?: measurements.firstOrNull { it.id == editingMeasurementId },
@@ -443,7 +475,7 @@ fun CanvasApp(
                 onErase = { erased, textIds, measurementIds, shapeIds -> editor.erase(erased, textIds, measurementIds, shapeIds) },
                 onAddShape = { editor.addShape(it) },
                 onMeasure = { start, end, width, labelSize ->
-                    pendingMeasurement = Measurement.of(
+                    if (editor.canAddToActive()) pendingMeasurement = Measurement.of(
                         id = System.currentTimeMillis(),
                         start = start,
                         end = end,
@@ -467,7 +499,7 @@ fun CanvasApp(
                     if (hitId != null) {
                         selectedTextId = hitId
                         showTextOptions = true
-                    } else {
+                    } else if (editor.canAddToActive()) {
                         selectedTextId = null
                         pendingTextPosition = world
                         pendingTextValue = ""
@@ -528,6 +560,11 @@ fun CanvasApp(
             onRedo = { editor.redo() },
             onResetZoom = { scope.launch { viewport.animateReset() } },
             onShare = { share() },
+            layersLabel = stringResource(
+                R.string.cd_layers_on,
+                layerMeta.layers.firstOrNull { it.id == activeLayer }?.let { layerName(it) } ?: ""
+            ),
+            onLayers = { editor.select(null); showLayers = true },
             onTakePhoto = { launchCamera() },
             onPickPhoto = {
                 pickPhotos.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
@@ -535,9 +572,17 @@ fun CanvasApp(
                 }
             },
             onArrangePhotos = {
-                currentTool = ForkTool.HAND
-                images.lastOrNull()?.let { editor.select(ItemRef.Image(it.id)) }
-                message(context.getString(R.string.msg_arrange_photos_hint))
+                if (layerMeta.photosHidden || layerMeta.photosLocked) {
+                    message(
+                        context.getString(R.string.msg_photos_locked),
+                        actionLabel = context.getString(R.string.action_layers),
+                        onAction = { editor.select(null); showLayers = true }
+                    )
+                } else {
+                    currentTool = ForkTool.HAND
+                    images.lastOrNull()?.let { editor.select(ItemRef.Image(it.id)) }
+                    message(context.getString(R.string.msg_arrange_photos_hint))
+                }
             },
             onExportFile = {
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
@@ -719,6 +764,27 @@ fun CanvasApp(
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
             }
+        )
+    }
+
+    if (showLayers) {
+        LayersSheet(
+            layers = layerMeta.layers,
+            activeLayer = activeLayer,
+            itemCount = { pageContent.countOn(it) },
+            photoCount = images.size,
+            photosHidden = layerMeta.photosHidden,
+            photosLocked = layerMeta.photosLocked,
+            onActivate = { editor.setActiveLayer(it) },
+            onAdd = { editor.addLayer("") },
+            onRename = { id, name -> editor.renameLayer(id, name) },
+            onMove = { id, delta -> editor.moveLayer(id, delta) },
+            onDelete = { editor.deleteLayer(it) },
+            onHidden = { id, hidden -> editor.setLayerHidden(id, hidden) },
+            onLocked = { id, locked -> editor.setLayerLocked(id, locked) },
+            onPhotosHidden = { editor.setPhotosHidden(it) },
+            onPhotosLocked = { editor.setPhotosLocked(it) },
+            onDismiss = { showLayers = false }
         )
     }
 

@@ -59,6 +59,9 @@ fun CanvasTopBar(
     onRedo: () -> Unit,
     onResetZoom: () -> Unit,
     onShare: () -> Unit,
+    /** Spoken label of the layers button (names the layer being drawn on). */
+    layersLabel: String,
+    onLayers: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickPhoto: () -> Unit,
     onArrangePhotos: () -> Unit,
@@ -128,8 +131,13 @@ fun CanvasTopBar(
             }
         }
 
-        // Share + overflow
+        // Layers, share + overflow
         BarPill(Modifier.align(Alignment.TopEnd)) {
+            BarIconButton(
+                icon = R.drawable.fork_layers_24,
+                label = layersLabel,
+                onClick = { HapticUtil.performClick(haptics); onLayers() }
+            )
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 if (sharing) {
                     LoadingIndicator(Modifier.size(32.dp))

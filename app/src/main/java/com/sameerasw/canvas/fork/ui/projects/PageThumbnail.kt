@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.sameerasw.canvas.fork.projects.PageEntity
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.ProjectRepository
+import com.sameerasw.canvas.fork.projects.renderView
 import com.sameerasw.canvas.fork.ui.PageRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,7 +57,7 @@ object ThumbnailCache {
         return withContext(Dispatchers.Default) {
             val repo = ProjectRepository.get(context)
             val entity = page ?: repo.page(pageId) ?: return@withContext null
-            val content = repo.loadContent(entity)
+            val content = repo.loadContent(entity).renderView()
             // Each photo at roughly thumbnail size; a missing photo is just left out
             val bitmaps = HashMap<String, android.graphics.Bitmap>()
             try {

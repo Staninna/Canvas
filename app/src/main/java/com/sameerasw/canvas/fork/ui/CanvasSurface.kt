@@ -153,6 +153,10 @@ fun CanvasSurface(
     images: List<PlacedImage>,
     selection: ItemRef?,
     selectionOutline: List<Offset>?,
+    /** What is drawn: visible layers only, in layer order (see PageContent.renderView). */
+    view: PageContent,
+    /** Whether an item may be picked, moved or erased (its layer is visible and unlocked). */
+    canEdit: (ItemRef) -> Boolean,
     modifier: Modifier = Modifier,
     onSelect: (ItemRef?) -> Unit,
     onSelectionTransformStart: () -> Boolean,
@@ -205,6 +209,8 @@ fun CanvasSurface(
     val measureMoveEnd by rememberUpdatedState(onMeasurementMoveEnd)
     val imagesNow by rememberUpdatedState(images)
     val selectionNow by rememberUpdatedState(selection)
+    val viewNow by rememberUpdatedState(view)
+    val editable by rememberUpdatedState(canEdit)
     val outlineNow by rememberUpdatedState(selectionOutline)
     val select by rememberUpdatedState(onSelect)
     val itemStart by rememberUpdatedState(onSelectionTransformStart)
@@ -214,8 +220,8 @@ fun CanvasSurface(
     val rotateHandleGapPx = with(uiDensity) { 34.dp.toPx() }
     val snapReachPx = with(uiDensity) { 16.dp.toPx() }
     val labelSize = remember(images) { PageRenderer.pageLabelSize(images) }
-    val labelLayout = remember(measurements, labelSize, viewport.rotation) {
-        PageRenderer.labelLayout(context, measurements, labelSize, viewport.rotation)
+    val labelLayout = remember(view.measurements, labelSize, viewport.rotation) {
+        PageRenderer.labelLayout(context, view.measurements, labelSize, viewport.rotation)
     }
     val labelLayoutNow by rememberUpdatedState(labelLayout)
     val selectionPadPx = with(uiDensity) { 10.dp.toPx() }
@@ -289,8 +295,9 @@ fun CanvasSurface(
      */
     fun snapTarget(screen: Offset, except: Long? = null): Offset? {
         val points = ArrayList<Offset>()
-        measurementsNow.forEach { if (it.id != except) { points += it.start; points += it.end } }
-        strokesNow.forEach { st ->
+        // Only what can be seen snaps
+        viewNow.measurements.forEach { if (it.id != except) { points += it.start; points += it.end } }
+        viewNow.strokes.forEach { st ->
             val pts = st.points
             if (pts.size >= 2 && (st.isArrow || st.shapeType == ShapeType.LINE)) { points += pts.first(); points += pts.last() }
             if (pts.size >= 2 && st.shapeType == ShapeType.RECTANGLE) {
@@ -299,7 +306,7 @@ fun CanvasSurface(
                 points += listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y))
             }
         }
-        shapesNow.forEach { points += it.outline() }
+        viewNow.shapes.forEach { points += it.outline() }
         return points.minByOrNull { (viewport.toScreen(it) - screen).getDistance() }
             ?.takeIf { (viewport.toScreen(it) - screen).getDistance() <= snapReachPx }
     }
@@ -348,11 +355,12 @@ fun CanvasSurface(
     fun hitMeasurement(world: Offset, threshold: Float, kindFilter: String? = null): Measurement? =
         measurementsNow.lastOrNull { m ->
             (kindFilter == null || m.isLine == (kindFilter == Measurement.KIND_LINE)) &&
+                editable(ItemRef.Measure(m.id)) &&
                 PageRenderer.hitsMeasurement(m, world, threshold, labelLayoutNow[m.id])
         }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
-        textsNow.lastOrNull { TextBounds.of(context, it).inflate(slop).contains(world) }
+        textsNow.lastOrNull { editable(ItemRef.Text(it.id)) && TextBounds.of(context, it).inflate(slop).contains(world) }
 
     fun strokeHit(stroke: DrawStroke, world: Offset, threshold: Float): Boolean {
         val pts = stroke.points
@@ -418,20 +426,25 @@ fun CanvasSurface(
                         eraserCursor = screen
                         val world = viewport.toWorld(screen)
                         val threshold = eraserRadius / viewport.scale
-                        val hitStrokes = strokesNow.filter { s ->
-                            erasedStrokes.none { it === s } && strokeHit(s, world, threshold)
-                        }
+                        // Only what is on a visible, unlocked layer can be erased
+                        val hitStrokes = strokesNow.indices.filter { i ->
+                            val s = strokesNow[i]
+                            erasedStrokes.none { it === s } && editable(ItemRef.Stroke(i)) && strokeHit(s, world, threshold)
+                        }.map { strokesNow[it] }
                         val hitTexts = textsNow.filter {
-                            it.id !in erasedTextIds && TextBounds.of(context, it).inflate(threshold).contains(world)
+                            it.id !in erasedTextIds && editable(ItemRef.Text(it.id)) &&
+                                TextBounds.of(context, it).inflate(threshold).contains(world)
                         }.map { it.id }
                         val hitMeasurements = measurementsNow.filter {
-                            it.id !in erasedMeasurementIds &&
+                            it.id !in erasedMeasurementIds && editable(ItemRef.Measure(it.id)) &&
                                 PageRenderer.distanceToSegment(world, it.start, it.end) < threshold + it.width
                         }.map { it.id }
                         if (hitStrokes.isNotEmpty()) erasedStrokes = erasedStrokes + hitStrokes
                         if (hitTexts.isNotEmpty()) erasedTextIds = erasedTextIds + hitTexts
                         if (hitMeasurements.isNotEmpty()) erasedMeasurementIds = erasedMeasurementIds + hitMeasurements
-                        val hitShapes = shapesNow.filter { it.id !in erasedShapeIds && it.hit(world, threshold) }.map { it.id }
+                        val hitShapes = shapesNow.filter {
+                            it.id !in erasedShapeIds && editable(ItemRef.Shape(it.id)) && it.hit(world, threshold)
+                        }.map { it.id }
                         if (hitShapes.isNotEmpty()) erasedShapeIds = erasedShapeIds + hitShapes
                         if (hitStrokes.isNotEmpty() || hitTexts.isNotEmpty() || hitMeasurements.isNotEmpty() || hitShapes.isNotEmpty()) {
                             HapticUtil.performFadeOut(haptics)
@@ -601,7 +614,7 @@ fun CanvasSurface(
                     val grabKind = kindFor(effectiveTool)
                     val measureGrab: Pair<Measurement, Int>? = if (grabKind != null) {
                         val reach = handleRadiusPx * 1.8f
-                        measurementsNow.asReversed().filter { (it.kind == grabKind) }.firstNotNullOfOrNull { m ->
+                        measurementsNow.asReversed().filter { it.kind == grabKind && editable(ItemRef.Measure(it.id)) }.firstNotNullOfOrNull { m ->
                             when {
                                 (viewport.toScreen(m.start) - down.position).getDistance() <= reach -> m to 1
                                 (viewport.toScreen(m.end) - down.position).getDistance() <= reach -> m to 2
@@ -848,7 +861,7 @@ fun CanvasSurface(
 
                         GestureMode.HAND_PENDING -> {
                             // A tap with the move tool selects what is under it (or clears it)
-                            val hit = PageRenderer.hitItem(context, pageNow(), downWorld, slop / viewport.scale, viewport.rotation, labelLayoutNow)
+                            val hit = PageRenderer.hitItem(context, pageNow(), downWorld, slop / viewport.scale, viewport.rotation, labelLayoutNow, editable)
                             if (hit != selectionNow) HapticUtil.performClick(haptics)
                             select(hit)
                         }
@@ -926,10 +939,10 @@ fun CanvasSurface(
             hidden.addAll(erasedStrokes)
             drawPage(
                 context = context,
-                strokes = strokes,
-                texts = texts,
-                measurements = measurements,
-                images = images,
+                strokes = view.strokes,
+                texts = view.texts,
+                measurements = view.measurements,
+                images = view.images,
                 bitmaps = bitmaps,
                 scale = scale,
                 offsetX = 0f,
@@ -939,7 +952,7 @@ fun CanvasSurface(
                 hiddenMeasurementIds = erasedMeasurementIds,
                 draggingTextId = draggingTextId,
                 textDragDelta = textDragDelta,
-                shapes = shapes,
+                shapes = view.shapes,
                 hiddenShapeIds = erasedShapeIds,
                 viewRotation = rotation,
                 labelLayout = labelLayout
@@ -955,7 +968,7 @@ fun CanvasSurface(
             val dotKind = kindFor(currentTool)
             if (dotKind != null) {
                 val r = handleRadiusPx * 0.42f
-                measurements.filter { it.kind == dotKind }.forEach { m ->
+                view.measurements.filter { it.kind == dotKind && canEdit(ItemRef.Measure(it.id)) }.forEach { m ->
                     listOf(m.start, m.end).forEach { p ->
                         val c = screen(p)
                         drawCircle(Color.Black.copy(alpha = 0.3f), r + onePx, c)

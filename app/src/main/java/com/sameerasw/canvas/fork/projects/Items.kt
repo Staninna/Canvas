@@ -78,10 +78,11 @@ fun PageContent.transformItem(ref: ItemRef, t: Similarity, newShapeId: Long): Pa
                     angle = t.rotate + flip,
                     argb = st.color.toArgb(),
                     width = st.width * s,
-                    filled = st.isFilled
+                    filled = st.isFilled,
+                    layer = strokeLayer(ref.index)
                 )
                 if (shape.w <= 0f || shape.h <= 0f) return this to ref
-                copy(strokes = strokes.filterIndexed { i, _ -> i != ref.index }, shapes = shapes + shape) to ItemRef.Shape(newShapeId)
+                minusStrokes(setOf(ref.index)).copy(shapes = shapes + shape) to ItemRef.Shape(newShapeId)
             } else {
                 val moved = st.copy(
                     points = st.points.map(t::map),
@@ -121,8 +122,8 @@ fun PageContent.transformItem(ref: ItemRef, t: Similarity, newShapeId: Long): Pa
 
 /** The page without item [ref]. */
 fun PageContent.removeItem(ref: ItemRef): PageContent = when (ref) {
-    is ItemRef.Stroke -> copy(strokes = strokes.filterIndexed { i, _ -> i != ref.index })
-    is ItemRef.Text -> copy(texts = texts.filterNot { it.id == ref.id })
+    is ItemRef.Stroke -> minusStrokes(setOf(ref.index))
+    is ItemRef.Text -> copy(texts = texts.filterNot { it.id == ref.id }, textLayers = textLayers - ref.id.toString())
     is ItemRef.Measure -> copy(measurements = measurements.filterNot { it.id == ref.id })
     is ItemRef.Shape -> copy(shapes = shapes.filterNot { it.id == ref.id })
     is ItemRef.Image -> copy(images = images.filterNot { it.id == ref.id })
@@ -135,11 +136,11 @@ fun PageContent.duplicateItem(ref: ItemRef, offset: Offset, newId: Long): Pair<P
         is ItemRef.Stroke -> {
             val st = strokes.getOrNull(ref.index) ?: return this to ref
             val copy = st.copy(points = st.points.map(t::map), stylusPoints = st.stylusPoints?.map { it.copy(offset = t.map(it.offset)) })
-            copy(strokes = strokes + copy) to ItemRef.Stroke(strokes.size)
+            plusStroke(copy, strokeLayer(ref.index)) to ItemRef.Stroke(strokes.size)
         }
         is ItemRef.Text -> {
             val tx = texts.firstOrNull { it.id == ref.id } ?: return this to ref
-            copy(texts = texts + tx.copy(id = newId, x = tx.x + offset.x, y = tx.y + offset.y)) to ItemRef.Text(newId)
+            plusText(tx.copy(id = newId, x = tx.x + offset.x, y = tx.y + offset.y), textLayer(tx.id)) to ItemRef.Text(newId)
         }
         is ItemRef.Measure -> {
             val m = measurements.firstOrNull { it.id == ref.id } ?: return this to ref

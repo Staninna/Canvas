@@ -202,4 +202,38 @@
     <string name="unit_cm">cm</string>
     <string name="unit_mm">mm</string>
     <string name="unit_inch">inch</string>
+    <!-- Layers -->
+    <string name="action_layers">Layers</string>
+    <string name="layers_title">Layers</string>
+    <string name="layers_add">Add layer</string>
+    <string name="layers_hint">New drawings, lines, text and measurements go on the highlighted layer. Hidden or locked layers can\'t be changed.</string>
+    <string name="layer_default_name">Layer %1$d</string>
+    <string name="layer_photos">Photos</string>
+    <string name="layer_drawing_here">Drawing here</string>
+    <string name="layer_active_hidden">Hidden · can\'t draw here</string>
+    <string name="layer_active_locked">Locked · can\'t draw here</string>
+    <plurals name="layer_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="layer_photo_count">
+        <item quantity="one">%1$d photo</item>
+        <item quantity="other">%1$d photos</item>
+    </plurals>
+    <string name="layer_show">Show layer</string>
+    <string name="layer_hide">Hide layer</string>
+    <string name="layer_lock">Lock layer</string>
+    <string name="layer_unlock">Unlock layer</string>
+    <string name="layer_options">Layer options</string>
+    <string name="layer_rename">Rename</string>
+    <string name="layer_move_up">Move up</string>
+    <string name="layer_move_down">Move down</string>
+    <string name="layer_delete">Delete layer</string>
+    <string name="layer_rename_title">Rename layer</string>
+    <string name="layer_new_title">New layer</string>
+    <string name="layer_name_hint">e.g. Seam lines</string>
+    <string name="layer_delete_message">%1$s and its %2$s will be removed from this page. You can undo this.</string>
+    <string name="msg_photos_locked">Photos are hidden or locked</string>
+    <string name="msg_layer_blocked">The layer you draw on is hidden or locked</string>
+    <string name="cd_layers_on">Layers, drawing on %1$s</string>
 </resources>

@@ -34,6 +34,7 @@ import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.projects.RotatedShape
+import com.sameerasw.canvas.fork.projects.renderView
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
@@ -403,16 +404,19 @@ object PageRenderer {
         p: Offset,
         threshold: Float,
         viewRotation: Float = 0f,
-        layout: Map<Long, MeasureLabel.Placement>? = null
+        layout: Map<Long, MeasureLabel.Placement>? = null,
+        editable: (ItemRef) -> Boolean = { true }
     ): ItemRef? {
         val labels = layout ?: labelLayout(context, content.measurements, pageLabelSize(content.images), viewRotation)
-        content.measurements.asReversed().firstOrNull { hitsMeasurement(it, p, threshold, labels[it.id]) }
+        content.measurements.asReversed().firstOrNull { editable(ItemRef.Measure(it.id)) && hitsMeasurement(it, p, threshold, labels[it.id]) }
             ?.let { return ItemRef.Measure(it.id) }
-        content.texts.asReversed().firstOrNull { TextBounds.of(context, it).inflate(threshold).contains(p) }
+        content.texts.asReversed().firstOrNull { editable(ItemRef.Text(it.id)) && TextBounds.of(context, it).inflate(threshold).contains(p) }
             ?.let { return ItemRef.Text(it.id) }
-        content.shapes.asReversed().firstOrNull { it.hit(p, threshold) }?.let { return ItemRef.Shape(it.id) }
-        for (i in content.strokes.indices.reversed()) if (strokeHit(content.strokes[i], p, threshold)) return ItemRef.Stroke(i)
-        content.images.asReversed().firstOrNull { it.contains(p) }?.let { return ItemRef.Image(it.id) }
+        content.shapes.asReversed().firstOrNull { editable(ItemRef.Shape(it.id)) && it.hit(p, threshold) }?.let { return ItemRef.Shape(it.id) }
+        for (i in content.strokes.indices.reversed()) {
+            if (editable(ItemRef.Stroke(i)) && strokeHit(content.strokes[i], p, threshold)) return ItemRef.Stroke(i)
+        }
+        content.images.asReversed().firstOrNull { editable(ItemRef.Image(it.id)) && it.contains(p) }?.let { return ItemRef.Image(it.id) }
         return null
     }
 
@@ -476,6 +480,7 @@ object PageRenderer {
         background: Color,
         margin: Float = 24f
     ): Bitmap? {
+        val content = content.renderView()
         val bounds = contentBounds(context, content) ?: return null
         val photosOnly = content.images.isNotEmpty() && content.isEmpty
         val pad = if (photosOnly && content.images.size == 1) 0f else margin

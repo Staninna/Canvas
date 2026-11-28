@@ -11,6 +11,16 @@ import com.sameerasw.canvas.fork.projects.Measurement
 import androidx.compose.ui.geometry.Offset
 import com.sameerasw.canvas.fork.projects.Attached
 import com.sameerasw.canvas.fork.projects.ItemRef
+import com.sameerasw.canvas.fork.projects.Layer
+import com.sameerasw.canvas.fork.projects.canEdit
+import com.sameerasw.canvas.fork.projects.layer
+import com.sameerasw.canvas.fork.projects.layerList
+import com.sameerasw.canvas.fork.projects.minusStrokes
+import com.sameerasw.canvas.fork.projects.plusStroke
+import com.sameerasw.canvas.fork.projects.plusText
+import com.sameerasw.canvas.fork.projects.removeLayer
+import com.sameerasw.canvas.fork.projects.strokeLayer
+import com.sameerasw.canvas.fork.projects.textLayer
 import com.sameerasw.canvas.fork.projects.Similarity
 import com.sameerasw.canvas.fork.projects.duplicateItem
 import com.sameerasw.canvas.fork.projects.has
@@ -52,8 +62,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val texts: List<TextItem>,
         val measurements: List<Measurement>,
         val images: List<PlacedImage>,
-        val shapes: List<RotatedShape>
+        val shapes: List<RotatedShape>,
+        val layers: LayerMeta
     )
+
+    /** Which layer everything is on, and the layers themselves (see [PageContent]). */
+    data class LayerMeta(
+        val layers: List<Layer> = listOf(Layer.DEFAULT),
+        val strokeLayers: List<Long> = emptyList(),
+        val textLayers: Map<String, Long> = emptyMap(),
+        val photosHidden: Boolean = false,
+        val photosLocked: Boolean = false
+    )
+
+    private val _layerMeta = MutableStateFlow(LayerMeta())
+    val layerMeta = _layerMeta.asStateFlow()
+
+    private val _activeLayer = MutableStateFlow(0L)
+    /** The layer new things are drawn on. */
+    val activeLayer = _activeLayer.asStateFlow()
+
+    private val _drawBlocked = MutableStateFlow(0)
+    /** Goes up when something could not be added because the active layer is hidden or locked. */
+    val drawBlocked = _drawBlocked.asStateFlow()
 
     private var projectId: Long = 0L
 
@@ -149,6 +180,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _measurements.value = content.measurements
             _images.value = content.images
             _shapes.value = content.shapes
+            _layerMeta.value = metaOf(content)
+            _activeLayer.value = content.layerList.last().id
             transform = null
             movingMeasurement = null
             itemTransform = null
@@ -185,7 +218,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value)
+    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value, _layerMeta.value)
 
     private fun restore(s: Snapshot) {
         _strokes.value = s.strokes
@@ -193,6 +226,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _measurements.value = s.measurements
         _images.value = s.images
         _shapes.value = s.shapes
+        // Hiding and locking are view choices, not edits: undo keeps them as they are now
+        val now = _layerMeta.value
+        _layerMeta.value = s.layers.copy(
+            layers = s.layers.layers.map { l -> now.layers.firstOrNull { it.id == l.id }?.let { l.copy(hidden = it.hidden, locked = it.locked) } ?: l },
+            photosHidden = now.photosHidden,
+            photosLocked = now.photosLocked
+        )
+        ensureActiveLayer()
+    }
+
+    private fun metaOf(c: PageContent) = LayerMeta(
+        layers = c.layerList,
+        strokeLayers = c.strokes.indices.map { c.strokeLayer(it) },
+        textLayers = c.texts.associate { it.id.toString() to c.textLayer(it.id) },
+        photosHidden = c.photosHidden,
+        photosLocked = c.photosLocked
+    )
+
+    /** The active layer always exists; it moves to the top one when its layer goes away. */
+    private fun ensureActiveLayer() {
+        val layers = _layerMeta.value.layers
+        if (layers.none { it.id == _activeLayer.value }) _activeLayer.value = layers.last().id
+    }
+
+    /**
+     * False (and a [drawBlocked] message) when the active layer is hidden or locked. Ask before
+     * opening a dialog for something new, so nobody types a value only to have it refused.
+     */
+    fun canAddToActive(): Boolean {
+        val l = _layerMeta.value.layers.firstOrNull { it.id == _activeLayer.value }
+        val ok = l == null || (!l.hidden && !l.locked)
+        if (!ok) _drawBlocked.value++
+        return ok
     }
 
     /**
@@ -212,9 +278,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         changed()
     }
 
-    fun addStroke(stroke: DrawStroke) = edit { _strokes.value = _strokes.value + stroke }
+    fun addStroke(stroke: DrawStroke) {
+        if (!canAddToActive()) return
+        edit { apply(currentContent().plusStroke(stroke, _activeLayer.value)) }
+    }
 
-    fun addText(item: TextItem) = edit { _texts.value = _texts.value + item }
+    fun addText(item: TextItem) {
+        if (!canAddToActive()) return
+        edit { apply(currentContent().plusText(item, _activeLayer.value)) }
+    }
 
     fun updateText(item: TextItem) = edit {
         _texts.value = _texts.value.map { if (it.id == item.id) item else it }
@@ -222,7 +294,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeText(id: Long) = edit { _texts.value = _texts.value.filterNot { it.id == id } }
 
-    fun addMeasurement(m: Measurement) = edit { _measurements.value = _measurements.value + m }
+    fun addMeasurement(m: Measurement) {
+        if (!canAddToActive()) return
+        edit { _measurements.value = _measurements.value + m.copy(layer = _activeLayer.value) }
+    }
 
     fun updateMeasurement(m: Measurement) = edit {
         _measurements.value = _measurements.value.map { if (it.id == m.id) m else it }
@@ -232,14 +307,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _measurements.value = _measurements.value.filterNot { it.id == id }
     }
 
-    fun addShape(shape: RotatedShape) = edit { _shapes.value = _shapes.value + shape }
+    fun addShape(shape: RotatedShape) {
+        if (!canAddToActive()) return
+        edit { _shapes.value = _shapes.value + shape.copy(layer = _activeLayer.value) }
+    }
 
     /** One eraser swipe: everything it touched goes in one undo step. */
     fun erase(strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>, shapeIds: Set<Long> = emptySet()) {
         if (strokes.isEmpty() && textIds.isEmpty() && measurementIds.isEmpty() && shapeIds.isEmpty()) return
         edit {
             if (shapeIds.isNotEmpty()) _shapes.value = _shapes.value.filterNot { it.id in shapeIds }
-            if (strokes.isNotEmpty()) _strokes.value = _strokes.value.filterNot { it in strokes }
+            if (strokes.isNotEmpty()) {
+                val c = currentContent()
+                apply(c.minusStrokes(c.strokes.indices.filter { c.strokes[it] in strokes }.toSet()))
+            }
             if (textIds.isNotEmpty()) _texts.value = _texts.value.filterNot { it.id in textIds }
             if (measurementIds.isNotEmpty()) {
                 _measurements.value = _measurements.value.filterNot { it.id in measurementIds }
@@ -280,6 +361,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             right = img.right
         }
         _images.value = content.images
+        // A photo you just added should be seen and movable
+        val meta = _layerMeta.value
+        if (meta.photosHidden || meta.photosLocked) _layerMeta.value = meta.copy(photosHidden = false, photosLocked = false)
     }
 
     /** Removes a photo from the page (drawings on it stay). The file stays for undo. */
@@ -304,7 +388,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val front = _images.value.filterNot { it.id == id } + img
         _images.value = front
         val base = snapshot()
-        transform = Transform(base, img, currentContent().attachedTo(img))
+        // Drawings on locked or hidden layers stay where they are
+        val c = currentContent()
+        val att = c.attachedTo(img)
+        transform = Transform(
+            base,
+            img,
+            att.copy(
+                strokes = att.strokes.filter { c.canEdit(ItemRef.Stroke(it)) }.toSet(),
+                texts = att.texts.filter { c.canEdit(ItemRef.Text(it)) }.toSet(),
+                measurements = att.measurements.filter { c.canEdit(ItemRef.Measure(it)) }.toSet(),
+                shapes = att.shapes.filter { c.canEdit(ItemRef.Shape(it)) }.toSet()
+            )
+        )
         return true
     }
 
@@ -366,11 +462,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Selects [ref] (or nothing). */
     fun select(ref: ItemRef?) {
-        if (ref != null && !currentContent().has(ref)) return
+        if (ref != null && (!currentContent().has(ref) || !currentContent().canEdit(ref))) return
         _selection.value = ref
     }
 
     private fun apply(c: PageContent) {
+        _layerMeta.value = metaOf(c)
         _strokes.value = c.strokes
         _texts.value = c.texts
         _measurements.value = c.measurements
@@ -445,12 +542,93 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _photoImportFailed.value = false
     }
 
-    /** Removes the drawing and notes but keeps the photos. */
+    /** Removes the drawing and notes but keeps the photos, and everything on locked layers. */
     fun clearAnnotations() = edit {
-        _strokes.value = emptyList()
-        _texts.value = emptyList()
-        _measurements.value = emptyList()
-        _shapes.value = emptyList()
+        val c = currentContent()
+        fun locked(id: Long) = c.layer(id)?.locked == true
+        val cleared = c.minusStrokes(c.strokes.indices.filter { !locked(c.strokeLayer(it)) }.toSet())
+        apply(
+            cleared.copy(
+                texts = cleared.texts.filter { locked(c.textLayer(it.id)) },
+                measurements = cleared.measurements.filter { locked(it.layer) },
+                shapes = cleared.shapes.filter { locked(it.layer) }
+            )
+        )
+    }
+
+    // ---- Layers ----
+
+    fun setActiveLayer(id: Long) {
+        if (_layerMeta.value.layers.any { it.id == id }) _activeLayer.value = id
+    }
+
+    /** Adds a layer on top and makes it the active one. */
+    fun addLayer(name: String) = edit {
+        val meta = _layerMeta.value
+        val id = (meta.layers.maxOfOrNull { it.id } ?: 0L) + 1L
+        _layerMeta.value = meta.copy(layers = meta.layers + Layer(id, name.trim()))
+        _activeLayer.value = id
+    }
+
+    fun renameLayer(id: Long, name: String) = edit(keepSelection = true) {
+        val meta = _layerMeta.value
+        _layerMeta.value = meta.copy(layers = meta.layers.map { if (it.id == id) it.copy(name = name.trim()) else it })
+    }
+
+    /** Moves a layer up (+1, toward the top) or down (-1) in the stack. */
+    fun moveLayer(id: Long, delta: Int) {
+        val layers = _layerMeta.value.layers
+        val i = layers.indexOfFirst { it.id == id }
+        val j = i + delta
+        if (i < 0 || j !in layers.indices) return
+        edit(keepSelection = true) {
+            val list = layers.toMutableList()
+            val l = list.removeAt(i)
+            list.add(j, l)
+            _layerMeta.value = _layerMeta.value.copy(layers = list)
+        }
+    }
+
+    /** Deletes a layer and everything on it (undo brings it back). The last layer stays. */
+    fun deleteLayer(id: Long) {
+        if (_layerMeta.value.layers.size <= 1) return
+        edit {
+            apply(currentContent().removeLayer(id))
+            ensureActiveLayer()
+        }
+    }
+
+    /** Hides or shows a layer. Not an undo step: it only changes what you see. */
+    fun setLayerHidden(id: Long, hidden: Boolean) = setLayerFlags(id) { it.copy(hidden = hidden) }
+
+    /** Locks or unlocks a layer. Not an undo step. */
+    fun setLayerLocked(id: Long, locked: Boolean) = setLayerFlags(id) { it.copy(locked = locked) }
+
+    private inline fun setLayerFlags(id: Long, change: (Layer) -> Layer) {
+        if (_pageId.value == null) return
+        finishTransform()
+        val meta = _layerMeta.value
+        _layerMeta.value = meta.copy(layers = meta.layers.map { if (it.id == id) change(it) else it })
+        // Something selected on a layer that just got hidden or locked can't stay selected
+        val sel = _selection.value
+        if (sel != null && !currentContent().canEdit(sel)) _selection.value = null
+        // Draw on a layer you can see: move off a hidden/locked active layer if there is another
+        val active = _layerMeta.value.layers.firstOrNull { it.id == _activeLayer.value }
+        if (active != null && (active.hidden || active.locked)) {
+            _layerMeta.value.layers.lastOrNull { !it.hidden && !it.locked }?.let { _activeLayer.value = it.id }
+        }
+        changed()
+    }
+
+    fun setPhotosHidden(hidden: Boolean) = setPhotoFlags { it.copy(photosHidden = hidden) }
+    fun setPhotosLocked(locked: Boolean) = setPhotoFlags { it.copy(photosLocked = locked) }
+
+    private inline fun setPhotoFlags(change: (LayerMeta) -> LayerMeta) {
+        if (_pageId.value == null) return
+        finishTransform()
+        _layerMeta.value = change(_layerMeta.value)
+        if (_selection.value is ItemRef.Image && !currentContent().canEdit(_selection.value!!)) _selection.value = null
+        changed()
     }
 
     /** Swaps black and white ink (colored ink stays), like upstream's invert. */
@@ -488,7 +666,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         changed()
     }
 
-    fun currentContent() = PageContent(_strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value)
+    fun currentContent(): PageContent {
+        val m = _layerMeta.value
+        return PageContent(
+            _strokes.value, _texts.value, _measurements.value, _images.value, _shapes.value,
+            layers = m.layers,
+            strokeLayers = m.strokeLayers,
+            textLayers = m.textLayers,
+            photosHidden = m.photosHidden,
+            photosLocked = m.photosLocked
+        )
+    }
 
     override fun onCleared() {
         flush()
