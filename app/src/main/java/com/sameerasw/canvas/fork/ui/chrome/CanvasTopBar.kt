@@ -60,7 +60,7 @@ fun CanvasTopBar(
     onShare: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickPhoto: () -> Unit,
-    onRemovePhoto: () -> Unit,
+    onArrangePhotos: () -> Unit,
     onExportFile: () -> Unit,
     onInvert: () -> Unit,
     onClear: () -> Unit,
@@ -149,15 +149,15 @@ fun CanvasTopBar(
                     shape = MaterialTheme.shapes.large,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    MenuItem(R.drawable.fork_photo_camera_24, if (hasPhoto) R.string.action_retake_photo else R.string.action_take_photo) {
+                    MenuItem(R.drawable.fork_photo_camera_24, R.string.action_take_photo) {
                         menuOpen = false; onTakePhoto()
                     }
-                    MenuItem(R.drawable.rounded_image_24, if (hasPhoto) R.string.action_replace_photo else R.string.action_choose_photo) {
+                    MenuItem(R.drawable.fork_photo_library_24, R.string.action_add_photos) {
                         menuOpen = false; onPickPhoto()
                     }
                     if (hasPhoto) {
-                        MenuItem(R.drawable.rounded_delete_24, R.string.action_remove_photo) {
-                            menuOpen = false; onRemovePhoto()
+                        MenuItem(R.drawable.rounded_back_hand_24, R.string.action_arrange_photos) {
+                            menuOpen = false; onArrangePhotos()
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))

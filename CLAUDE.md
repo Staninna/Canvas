@@ -38,8 +38,12 @@ Rules for fork work:
   and `filesDir/photos/`. Upstream's `CanvasViewModel` is still created by MainActivity but only
   supplies blur and notes-role state; its single canvas (upstream DB, row id 1) is read once, on
   first start, and copied into a "My canvas" project. Never write to upstream's canvas storage.
-- Persisted fork classes (`PageContent`, `Measurement`) are `@Keep`, give every field a default
-  (so Gson uses the no-arg constructor) and store plain numbers, not Compose value classes.
+- Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`) are `@Keep`, give every
+  field a default (so Gson uses the no-arg constructor) and store plain numbers, not Compose value
+  classes.
+- Animated sizes, paddings and corner radii must be clamped (`coerceAtLeast(0.dp)`) before they
+  reach a modifier: bouncy springs overshoot below zero and Compose throws on negative values
+  (this crashed the colour palette in v2.1-fork.3).
 - Don't delete upstream files that the fork no longer uses: leaving them avoids modify/delete
   conflicts. They are dead code in the fork (R8 strips them from the release).
 - Fork-only settings go in `ForkSettings` (own prefs file `canvas_fork_prefs`). Upstream settings
@@ -52,17 +56,22 @@ Rules for fork work:
   Page, saved across process death), startup migration/cleanup, the notes-role "new note" shortcut
   (opens a blank page in a "Quick notes" project), saving the open page on pause.
 - `fork/projects/`: the document store.
-  - `ProjectDatabase.kt`: entities `ProjectEntity`, `PageEntity` (content JSON + photo file name),
-    DAO. Deletes are soft (`deletedAt`) for undo; `ProjectRepository.startup()` purges them.
+  - `ProjectDatabase.kt`: entities `ProjectEntity`, `PageEntity` (content JSON + first photo's
+    file name, used for covers), DAO. Deletes are soft (`deletedAt`) for undo;
+    `ProjectRepository.startup()` purges them.
   - `ProjectRepository.kt`: all reads/writes; writes on one background lane in an app-wide scope.
     One-time legacy migration (`projects_migrated_v1` in `canvas_fork_prefs`).
-  - `PageContent.kt`: `PageContent` (strokes, texts, measurements), `Measurement`, `MeasureUnit`,
-    `MeasureFormat` (parsing, formatting, length estimates), `toUpstreamModel` for `.canvas` export.
+  - `PageContent.kt`: `PageContent` (strokes, texts, measurements, images), `PlacedImage` (a photo
+    and its world rectangle), `attachedTo`/`moveAttached` (drawings on a photo follow it),
+    `placeNewImage`, `Measurement`, `MeasureUnit`, `MeasureFormat` (parsing, formatting, length
+    estimates), `toUpstreamModel` for `.canvas` export (first photo only). Pages saved before
+    multiple photos have no `images`; `ProjectRepository.loadContent` turns `photoFile` into one.
   - `PhotoStore.kt`: imports photos (camera/picker) upright and capped at 2560 px into
-    `filesDir/photos/`; camera captures go through `cacheDir/camera/` + the FileProvider; photos no
-    page refers to are deleted at startup.
-- `fork/editor/EditorViewModel.kt`: the open page (strokes, texts, measurements, photo), undo/redo,
-  debounced save. Replaces upstream's `CanvasViewModel` for document state.
+    `filesDir/photos/` as `photo_<uuid>.jpg`; camera captures go through `cacheDir/camera/` + the
+    FileProvider; photos no page refers to (row or content JSON) are deleted at startup.
+- `fork/editor/EditorViewModel.kt`: the open page (photos, strokes, texts, measurements),
+  undo/redo, debounced save, photo import/move/resize/remove. Replaces upstream's
+  `CanvasViewModel` for document state.
 - `fork/BackgroundStore.kt`: legacy; only used by the one-time migration to find old backgrounds.
 - `fork/ForkSettings.kt`: settings as `StateFlow`s (incl. the measurement unit).
 - `fork/ui/projects/`: `ProjectsHomeScreen` (project grid, search, pin), `ProjectScreen` (pages
@@ -70,12 +79,16 @@ Rules for fork work:
   (+ in-memory `ThumbnailCache`), `ProjectDialogs` (name dialog, action sheet, project tints).
 - `fork/ui/CanvasApp.kt`: the page editor; tool state, dialogs, photo replace, share, wiring to
   `EditorViewModel`.
-- `fork/ui/PageRenderer.kt`: draws a page (photo, strokes, text, measurements) for the canvas,
+- `fork/ui/PageRenderer.kt`: draws a page (photos, strokes, text, measurements) for the canvas,
   thumbnails and the shared image; `renderPage` makes a cropped bitmap.
+- `fork/ui/MeasureLabel.kt`: where a measurement's label goes (on the line, or beside it when the
+  line is too short to show past it); used for drawing, tapping and bounds.
+- `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
 - `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's `ToolType` + `MEASURE`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
   tool, two fingers pinch-zoom/pan, two/three-finger taps undo/redo, palm ignored while a stylus
-  draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one.
+  draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one,
+  move tool: drag = pan, tap a photo = select it, drag it / its corner = move / resize it.
 - `fork/ui/CanvasViewportState.kt`: zoom/pan camera (screen = world * scale + offset) with a
   "home" view (a photo fitted between the toolbars) that reset-zoom returns to.
 - `fork/ui/chrome/`: `ToolDock`, `CanvasTopBar`, `ToolOptionsPanel` (style, size, palette).

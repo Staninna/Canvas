@@ -202,7 +202,7 @@ fun ToolOptionsPanel(
                             val d by animateDpAsState(eraserSize.dp.coerceAtMost(44.dp) , label = "eraser")
                             Box(
                                 Modifier
-                                    .size(d)
+                                    .size(d.coerceAtLeast(0.dp))
                                     .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
                             )
                         }
@@ -247,7 +247,7 @@ private fun StrokePreview(color: Color, widthPx: Float) {
     )
     Box(
         Modifier
-            .size(d)
+            .size(d.coerceAtLeast(0.dp))
             .clip(CircleShape)
             .background(color)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
@@ -446,7 +446,8 @@ private fun Swatch(color: Color, selected: Boolean, modifier: Modifier, onClick:
                 contentDescription = hex
                 this.selected = selected
             }
-            .padding(inset),
+            // A bouncy spring overshoots below 0 on the way back; negative padding crashes Compose
+            .padding(inset.coerceAtLeast(0.dp)),
         contentAlignment = Alignment.Center
     ) {
         Box(

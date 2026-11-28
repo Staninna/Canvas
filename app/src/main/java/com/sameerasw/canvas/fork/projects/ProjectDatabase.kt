@@ -159,6 +159,9 @@ interface ProjectDao {
 
     @Query("SELECT photoFile FROM pages WHERE photoFile IS NOT NULL")
     suspend fun allPhotoFiles(): List<String>
+
+    @Query("SELECT contentJson FROM pages")
+    suspend fun allContentJson(): List<String>
 }
 
 @Database(entities = [ProjectEntity::class, PageEntity::class], version = 1, exportSchema = false)

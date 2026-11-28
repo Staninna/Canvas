@@ -44,20 +44,34 @@ class CanvasViewportState {
     val zoomPercent: Int by derivedStateOf { (scale / homeScale * 100f).toInt() }
 
     /**
-     * Makes the view that shows [worldW] x [worldH] (a photo at the origin) whole and centered
-     * inside the screen area left free by the toolbars the new home, and jumps there.
+     * Makes the view that shows the world area [worldW] x [worldH] at ([left], [top]) (the photos)
+     * whole and centered inside the screen area left free by the toolbars the new home. With
+     * [jump] the view goes there at once; otherwise call [animateReset] to glide there.
      */
-    fun fitHome(worldW: Float, worldH: Float, viewW: Float, viewH: Float, top: Float, bottom: Float, side: Float) {
+    fun fitHome(
+        worldW: Float,
+        worldH: Float,
+        viewW: Float,
+        viewH: Float,
+        top: Float,
+        bottom: Float,
+        side: Float,
+        left: Float = 0f,
+        worldTop: Float = 0f,
+        jump: Boolean = true
+    ) {
         if (worldW <= 0f || worldH <= 0f || viewW <= 0f || viewH <= 0f) return
         val availW = (viewW - side * 2f).coerceAtLeast(1f)
         val availH = (viewH - top - bottom).coerceAtLeast(1f)
         val s = minOf(availW / worldW, availH / worldH).coerceIn(MIN_SCALE, MAX_SCALE)
         homeScale = s
-        homeX = side + (availW - worldW * s) / 2f
-        homeY = top + (availH - worldH * s) / 2f
-        scale = homeScale
-        offsetX = homeX
-        offsetY = homeY
+        homeX = side + (availW - worldW * s) / 2f - left * s
+        homeY = top + (availH - worldH * s) / 2f - worldTop * s
+        if (jump) {
+            scale = homeScale
+            offsetX = homeX
+            offsetY = homeY
+        }
     }
 
     fun toWorld(screen: Offset): Offset =

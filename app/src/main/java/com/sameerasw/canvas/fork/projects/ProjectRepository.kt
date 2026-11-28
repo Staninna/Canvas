@@ -91,7 +91,7 @@ class ProjectRepository private constructor(context: Context) {
                 try {
                     dao.purgeDeletedPages()
                     dao.purgeDeletedProjects()
-                    PhotoStore.collectGarbage(app, dao.allPhotoFiles().toSet(), cutoff)
+                    PhotoStore.collectGarbage(app, referencedPhotos(), cutoff)
                     PhotoStore.clearCameraCache(app, olderThan = cutoff - CAMERA_CACHE_MAX_AGE_MS)
                 } catch (e: Exception) {
                     Log.w(TAG, "Startup cleanup skipped", e)
@@ -143,16 +143,42 @@ class ProjectRepository private constructor(context: Context) {
         return dao.insertProject(ProjectEntity(name = name, colorIndex = color, createdAt = now, updatedAt = now))
     }
 
+    /** Every photo file a page refers to: the page rows' first photo plus all placed images. */
+    private suspend fun referencedPhotos(): Set<String> {
+        val names = dao.allPhotoFiles().toMutableSet()
+        val pattern = Regex("""photo_[0-9a-fA-F-]{36}\.jpg""")
+        dao.allContentJson().forEach { json -> pattern.findAll(json).forEach { names += it.value } }
+        return names
+    }
+
+    /**
+     * A page's content with its photos as placed images. Pages saved before a page could hold
+     * several photos only name one photo in the row; it becomes the first image, at the origin
+     * at its pixel size, where it was always drawn.
+     */
+    suspend fun loadContent(page: PageEntity): PageContent = withContext(Dispatchers.IO) {
+        val content = parse(page.contentJson)
+        val legacy = page.photoFile
+        if (content.images.isNotEmpty() || legacy.isNullOrEmpty()) return@withContext content
+        val size = PhotoStore.size(app, legacy) ?: return@withContext content
+        content.copy(images = listOf(PlacedImage(1L, legacy, 0f, 0f, size.first.toFloat(), size.second.toFloat())))
+    }
+
     private suspend fun insertPage(projectId: Long, content: PageContent, photo: String?, title: String? = null): Long {
         val now = System.currentTimeMillis()
+        val withPhoto = if (photo != null && content.images.isEmpty()) {
+            val size = PhotoStore.size(app, photo)
+            if (size == null) content
+            else content.copy(images = listOf(PlacedImage(1L, photo, 0f, 0f, size.first.toFloat(), size.second.toFloat())))
+        } else content
         val number = dao.pageCount(projectId) + 1
         val id = dao.insertPage(
             PageEntity(
                 projectId = projectId,
                 title = title ?: app.getString(R.string.page_default_title, number),
                 position = dao.maxPosition(projectId) + 1,
-                contentJson = serialize(content),
-                photoFile = photo,
+                contentJson = serialize(withPhoto),
+                photoFile = withPhoto.coverPhoto ?: photo,
                 createdAt = now,
                 updatedAt = now
             )
@@ -194,6 +220,22 @@ class ProjectRepository private constructor(context: Context) {
             PhotoStore.deleteCameraCapture(app, uri)
             withContext(writeLane) { insertPage(projectId, PageContent(), name) }
         }
+    }
+
+    /** Imports the images into one new page, side by side; returns its id, or null if none could be read. */
+    suspend fun addPhotosAsOnePage(projectId: Long, uris: List<Uri>): Long? = detached {
+        var content = PageContent()
+        var id = 1L
+        uris.forEach { uri ->
+            val name = PhotoStore.importFrom(app, uri) ?: return@forEach
+            PhotoStore.deleteCameraCapture(app, uri)
+            val size = PhotoStore.size(app, name) ?: return@forEach
+            val right = content.images.maxOfOrNull { it.right }
+            val top = content.images.minOfOrNull { it.y }
+            content = content.copy(images = content.images + content.placeNewImage(id++, name, size.first, size.second, right, top))
+        }
+        if (content.images.isEmpty()) null
+        else withContext(writeLane) { insertPage(projectId, content, content.coverPhoto) }
     }
 
     /** Copies a picked or captured image into app storage (also when the caller goes away). */
@@ -262,8 +304,9 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** Saves a page in the background; also marks its project as just edited. */
-    fun savePage(pageId: Long, projectId: Long, content: PageContent, photoFile: String?) {
+    fun savePage(pageId: Long, projectId: Long, content: PageContent) {
         val json = serialize(content)
+        val photoFile = content.coverPhoto
         writes.launch {
             val now = System.currentTimeMillis()
             dao.updatePageContent(pageId, json, photoFile, now)

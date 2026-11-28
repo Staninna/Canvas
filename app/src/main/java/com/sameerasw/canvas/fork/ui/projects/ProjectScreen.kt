@@ -88,6 +88,7 @@ import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PageEntity
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.ProjectRepository
+import com.sameerasw.canvas.fork.ui.safeLaunch
 import com.sameerasw.canvas.utils.HapticUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -167,6 +168,16 @@ fun ProjectScreen(
     }
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { uris ->
         addPhotos(uris)
+    }
+    val pickPhotosOnePage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { uris ->
+        if (uris.isNotEmpty()) {
+            busy = true
+            scope.launch {
+                val id = repo.addPhotosAsOnePage(projectId, uris)
+                busy = false
+                if (id != null) onOpenPage(id) else message(context.getString(R.string.msg_photo_failed))
+            }
+        }
     }
     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -254,7 +265,9 @@ fun ProjectScreen(
                                     leadingIcon = { Icon(painterResource(R.drawable.rounded_download_24), null) },
                                     onClick = {
                                         menuOpen = false
-                                        importFile.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+                                        importFile.safeLaunch(arrayOf("application/octet-stream", "application/zip", "*/*")) {
+                                            message(context.getString(R.string.msg_no_app))
+                                        }
                                     }
                                 )
                                 HorizontalDivider()
@@ -311,7 +324,9 @@ fun ProjectScreen(
             tab == 0 && list.isEmpty() -> EmptyPages(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 onCamera = { launchCamera() },
-                onGallery = { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onGallery = { pickPhotos.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
+                    message(context.getString(R.string.msg_no_app))
+                } },
                 onBlank = { scope.launch { onOpenPage(repo.addBlankPage(projectId)) } }
             )
 
@@ -366,7 +381,18 @@ fun ProjectScreen(
                     R.drawable.fork_photo_library_24,
                     R.string.action_choose_photos,
                     description = stringResource(R.string.add_page_gallery_desc)
-                ) { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                ) { pickPhotos.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
+                    message(context.getString(R.string.msg_no_app))
+                } },
+                SheetAction(
+                    R.drawable.fork_add_photo_24,
+                    R.string.action_photos_one_page,
+                    description = stringResource(R.string.add_page_one_page_desc)
+                ) {
+                    pickPhotosOnePage.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
+                        message(context.getString(R.string.msg_no_app))
+                    }
+                },
                 SheetAction(
                     R.drawable.fork_blank_page_24,
                     R.string.action_blank_page,
@@ -447,6 +473,8 @@ private fun PageCard(
                 updatedAt = page.updatedAt,
                 page = page,
                 placeholderIcon = if (page.photoFile != null) R.drawable.rounded_image_24 else R.drawable.fork_blank_page_24,
+                // Whole page visible: pages with photos side by side are wide
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             if (measurementCount > 0) {

@@ -30,19 +30,20 @@ import com.sameerasw.canvas.R
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PageContent
+import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawScribbleStroke
 import com.sameerasw.canvas.ui.drawing.TextDrawer.drawStringWithFont
-import kotlin.math.atan2
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Draws a page (photo, strokes, text, measurements) through a world-to-screen camera. The same
+ * Draws a page (photos, strokes, text, measurements) through a world-to-screen camera. The same
  * code draws the live canvas, the thumbnails and the shared image, so they always match.
  * Strokes and text go through upstream's drawers.
  */
@@ -66,7 +67,8 @@ object PageRenderer {
         strokes: List<DrawStroke>,
         texts: List<TextItem>,
         measurements: List<Measurement>,
-        photo: ImageBitmap?,
+        images: List<PlacedImage>,
+        bitmaps: Map<String, ImageBitmap>,
         scale: Float,
         offsetX: Float,
         offsetY: Float,
@@ -74,22 +76,23 @@ object PageRenderer {
         hiddenTextIds: Set<Long> = emptySet(),
         hiddenMeasurementIds: Set<Long> = emptySet(),
         draggingTextId: Long? = null,
-        textDragDelta: Offset = Offset.Zero,
-        photoWorldSize: IntSize? = null
+        textDragDelta: Offset = Offset.Zero
     ) {
         fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
 
-        photo?.let { img ->
-            val world = photoWorldSize ?: IntSize(img.width, img.height)
+        // Photos first, in order (last on top); one still loading is simply not drawn yet
+        images.forEach { placed ->
+            val bmp = bitmaps[placed.file] ?: return@forEach
+            val left = floor(placed.x * scale + offsetX)
+            val top = floor(placed.y * scale + offsetY)
+            val right = ceil(placed.right * scale + offsetX)
+            val bottom = ceil(placed.bottom * scale + offsetY)
             drawImage(
-                image = img,
+                image = bmp,
                 srcOffset = IntOffset.Zero,
-                srcSize = IntSize(img.width, img.height),
-                dstOffset = IntOffset(offsetX.toInt(), offsetY.toInt()),
-                dstSize = IntSize(
-                    ceil(world.width * scale).toInt().coerceAtLeast(1),
-                    ceil(world.height * scale).toInt().coerceAtLeast(1)
-                ),
+                srcSize = IntSize(bmp.width, bmp.height),
+                dstOffset = IntOffset(left.toInt(), top.toInt()),
+                dstSize = IntSize((right - left).toInt().coerceAtLeast(1), (bottom - top).toInt().coerceAtLeast(1)),
                 filterQuality = FilterQuality.Medium
             )
         }
@@ -146,9 +149,36 @@ object PageRenderer {
     private fun haloFor(color: Color): Color =
         if (color.luminance() > 0.5f) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.75f)
 
+    /** Paint for a measurement label at [textSize] pixels. */
+    private fun labelPaint(context: Context, textSize: Float, color: Color): Paint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = labelTypeface(context)
+            this.textSize = textSize
+            this.color = (if (color.luminance() > 0.5f) Color.Black else Color.White).toArgb()
+        }
+
     /**
-     * A dimension line: the line, a tick across each end, and the noted value in a pill in the
-     * middle, turned along the line but never upside down. [a] and [b] are screen positions.
+     * Where the label of [m] goes when its line runs from [a] to [b] at [scale] (screen or world
+     * units; pass scale 1 and the world points for world units). Null when it has no text.
+     */
+    fun labelPlacement(context: Context, m: Measurement, a: Offset, b: Offset, scale: Float): MeasureLabel.Placement? {
+        val text = m.displayText
+        if (text.isEmpty()) return null
+        val textSize = m.labelSize * scale
+        if (textSize <= 0f) return null
+        val paint = labelPaint(context, textSize, m.color)
+        val fm = paint.fontMetrics
+        val w = paint.measureText(text) + textSize * 1.1f
+        val h = (fm.descent - fm.ascent) + textSize * 0.56f
+        val lineWidth = (m.width * scale).coerceAtLeast(1f)
+        return MeasureLabel.place(a, b, w, h, lineWidth, MeasureLabel.tickHalf(lineWidth, m.labelSize * scale))
+    }
+
+    /**
+     * A dimension line: the line, a tick across each end, and the noted value in a pill, turned
+     * along the line but never upside down. The pill sits on the middle of the line when the line
+     * is long enough, and beside it otherwise, so the line and its ends always stay visible.
+     * [a] and [b] are screen positions.
      */
     fun DrawScope.drawMeasurement(context: Context, m: Measurement, a: Offset, b: Offset, scale: Float) {
         val width = (m.width * scale).coerceAtLeast(1f)
@@ -157,7 +187,7 @@ object PageRenderer {
         val dx = b.x - a.x
         val dy = b.y - a.y
         val len = hypot(dx, dy)
-        val tickHalf = max(width * 3f, m.labelSize * scale * 0.35f)
+        val tickHalf = MeasureLabel.tickHalf(width, m.labelSize * scale)
         val nx = if (len > 0f) -dy / len else 0f
         val ny = if (len > 0f) dx / len else 1f
         val ticks = listOf(a, b).map { p ->
@@ -169,20 +199,11 @@ object PageRenderer {
         drawLine(m.color, a, b, width, StrokeCap.Round)
         ticks.forEach { (s, e) -> drawLine(m.color, s, e, width, StrokeCap.Round) }
 
-        val text = m.displayText
-        if (text.isEmpty()) return
         val textSize = m.labelSize * scale
         if (textSize < 3f) return
-        val mid = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
-        var angle = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
-        if (angle > 90f) angle -= 180f
-        if (angle < -90f) angle += 180f
-
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = labelTypeface(context)
-            this.textSize = textSize
-            color = (if (m.color.luminance() > 0.5f) Color.Black else Color.White).toArgb()
-        }
+        val place = labelPlacement(context, m, a, b, scale) ?: return
+        val text = m.displayText
+        val textPaint = labelPaint(context, textSize, m.color)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = m.color.toArgb() }
         val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -191,18 +212,16 @@ object PageRenderer {
         }
         val fm = textPaint.fontMetrics
         val textW = textPaint.measureText(text)
-        val padX = textSize * 0.55f
-        val padY = textSize * 0.28f
-        val h = (fm.descent - fm.ascent) + padY * 2f
-        val w = textW + padX * 2f
-        val rect = RectF(mid.x - w / 2f, mid.y - h / 2f, mid.x + w / 2f, mid.y + h / 2f)
+        val c = place.center
+        val rect = RectF(c.x - place.width / 2f, c.y - place.height / 2f, c.x + place.width / 2f, c.y + place.height / 2f)
+        val r = place.height / 2f
         drawIntoCanvas { canvas ->
             val nc = canvas.nativeCanvas
             nc.save()
-            nc.rotate(angle, mid.x, mid.y)
-            nc.drawRoundRect(rect, h / 2f, h / 2f, fill)
-            nc.drawRoundRect(rect, h / 2f, h / 2f, outline)
-            nc.drawText(text, mid.x - textW / 2f, mid.y - (fm.ascent + fm.descent) / 2f, textPaint)
+            nc.rotate(place.angleDeg, c.x, c.y)
+            nc.drawRoundRect(rect, r, r, fill)
+            nc.drawRoundRect(rect, r, r, outline)
+            nc.drawText(text, c.x - textW / 2f, c.y - (fm.ascent + fm.descent) / 2f, textPaint)
             nc.restore()
         }
     }
@@ -216,14 +235,15 @@ object PageRenderer {
         return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
     }
 
-    /** True when the world point [p] is on the measurement's line or its label (world units). */
-    fun hitsMeasurement(m: Measurement, p: Offset, threshold: Float): Boolean {
-        val reach = max(threshold, m.labelSize * 0.7f)
-        return distanceToSegment(p, m.start, m.end) <= reach
+    /** True when the world point [p] is on the measurement's line or on its label (world units). */
+    fun hitsMeasurement(context: Context, m: Measurement, p: Offset, threshold: Float): Boolean {
+        if (distanceToSegment(p, m.start, m.end) <= max(threshold, m.width * 2f)) return true
+        val place = labelPlacement(context, m, m.start, m.end, 1f) ?: return false
+        return place.contains(p, threshold * 0.5f)
     }
 
-    /** World-space bounds of everything on a page, including a photo of [photoSize] at the origin. */
-    fun contentBounds(context: Context, content: PageContent, photoSize: IntSize?): Rect? {
+    /** World-space bounds of everything on a page: photos, strokes, text and measurements. */
+    fun contentBounds(context: Context, content: PageContent): Rect? {
         var left = Float.POSITIVE_INFINITY
         var top = Float.POSITIVE_INFINITY
         var right = Float.NEGATIVE_INFINITY
@@ -232,7 +252,7 @@ object PageRenderer {
             left = min(left, x - pad); top = min(top, y - pad)
             right = max(right, x + pad); bottom = max(bottom, y + pad)
         }
-        photoSize?.let { add(0f, 0f, 0f); add(it.width.toFloat(), it.height.toFloat(), 0f) }
+        content.images.forEach { add(it.x, it.y, 0f); add(it.right, it.bottom, 0f) }
         content.strokes.forEach { s ->
             val pad = s.width * 3f
             if (s.shapeType == com.sameerasw.canvas.model.ShapeType.CIRCLE && s.points.size >= 2) {
@@ -248,39 +268,47 @@ object PageRenderer {
             add(r.left, r.top, 0f); add(r.right, r.bottom, 0f)
         }
         content.measurements.forEach { m ->
-            val pad = m.labelSize * 2f
+            val pad = MeasureLabel.tickHalf(m.width, m.labelSize) + m.width
             add(m.start.x, m.start.y, pad); add(m.end.x, m.end.y, pad)
+            labelPlacement(context, m, m.start, m.end, 1f)?.corners()?.forEach { add(it.x, it.y, m.width) }
         }
         if (left > right || top > bottom) return null
         return Rect(left, top, right, bottom)
     }
 
+    /** World-space bounds of just the photos, or null when there are none. */
+    fun imageBounds(images: List<PlacedImage>): Rect? {
+        if (images.isEmpty()) return null
+        return Rect(images.minOf { it.x }, images.minOf { it.y }, images.maxOf { it.right }, images.maxOf { it.bottom })
+    }
+
     /**
-     * Renders a whole page into a bitmap, cropped to its content (or its photo) plus a margin,
-     * at most [maxSide] pixels on the long side and never enlarged beyond 1:1 for photos.
-     * Returns null for an empty page.
+     * Renders a whole page into a bitmap, cropped to its content (photos and drawings) plus a
+     * margin, at most [maxSide] pixels on the long side and never enlarged beyond 1:1 for photos.
+     * [bitmaps] holds the decoded photos by file name (any resolution). Returns null when empty.
      */
     fun renderPage(
         context: Context,
         content: PageContent,
-        photo: Bitmap?,
-        photoWorldSize: IntSize?,
+        bitmaps: Map<String, Bitmap>,
         maxSide: Int,
         background: Color,
         margin: Float = 24f
     ): Bitmap? {
-        val bounds = contentBounds(context, content, photoWorldSize) ?: return null
-        val pad = if (photoWorldSize != null && content.isEmpty) 0f else margin
+        val bounds = contentBounds(context, content) ?: return null
+        val photosOnly = content.images.isNotEmpty() && content.isEmpty
+        val pad = if (photosOnly && content.images.size == 1) 0f else margin
         val worldW = (bounds.width + pad * 2f).coerceAtLeast(1f)
         val worldH = (bounds.height + pad * 2f).coerceAtLeast(1f)
         val fit = min(maxSide / worldW, maxSide / worldH)
-        val scale = if (photoWorldSize != null) min(fit, 1f) else min(fit, 2f)
+        val scale = if (content.images.isNotEmpty()) min(fit, 1f) else min(fit, 2f)
         val outW = (worldW * scale).toInt().coerceAtLeast(1)
         val outH = (worldH * scale).toInt().coerceAtLeast(1)
         val image = ImageBitmap(outW, outH)
         val canvas = Canvas(image)
         val offsetX = (-bounds.left + pad) * scale
         val offsetY = (-bounds.top + pad) * scale
+        val images = bitmaps.mapValues { it.value.asImageBitmap() }
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, canvas, Size(outW.toFloat(), outH.toFloat())) {
             if (background.alpha > 0f) drawRect(background)
             drawPage(
@@ -288,11 +316,11 @@ object PageRenderer {
                 strokes = content.strokes,
                 texts = content.texts,
                 measurements = content.measurements,
-                photo = photo?.asImageBitmap(),
+                images = content.images,
+                bitmaps = images,
                 scale = scale,
                 offsetX = offsetX,
-                offsetY = offsetY,
-                photoWorldSize = photoWorldSize
+                offsetY = offsetY
             )
         }
         return image.asAndroidBitmap()

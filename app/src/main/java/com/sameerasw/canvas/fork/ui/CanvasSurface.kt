@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,6 +21,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -31,8 +36,6 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntSize
-import androidx.core.net.toUri
 import com.sameerasw.canvas.SettingsRepository
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.model.DrawStroke
@@ -40,6 +43,8 @@ import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
 import com.sameerasw.canvas.model.StylusPoint
 import com.sameerasw.canvas.fork.projects.Measurement
+import com.sameerasw.canvas.fork.projects.PhotoStore
+import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.ui.PageRenderer.drawMeasurement
 import com.sameerasw.canvas.fork.ui.PageRenderer.drawPage
 import com.sameerasw.canvas.ui.drawing.BackgroundDrawer
@@ -74,6 +79,15 @@ private enum class GestureMode {
     /** Moving an existing text item. */
     TEXT_DRAG,
 
+    /** Move tool, finger down but not moved yet: becomes a tap (select a photo), a photo drag or a pan. */
+    HAND_PENDING,
+
+    /** Moving the selected photo. */
+    IMAGE_MOVE,
+
+    /** Resizing the selected photo from its corner handle. */
+    IMAGE_RESIZE,
+
     /** The rest of a gesture we are done with (e.g. a palm resting after the stylus lifted). */
     IGNORE
 }
@@ -92,6 +106,8 @@ private const val MULTI_FINGER_TAP_TIMEOUT_MS = 300L
  *   instead; while drawing with a stylus, extra touches (a resting palm) are ignored
  * - text tool: tap to add or edit text, drag a text item to move it, drag elsewhere to pan
  * - measure tool: drag to draw a dimension line, tap one to edit it
+ * - move tool: drag to pan; tap a photo to select it, then drag it to move it or drag its corner
+ *   handle to resize it (drawings on it follow)
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -114,9 +130,13 @@ fun CanvasSurface(
     measureLabelSizePx: Float,
     canvasBackground: SettingsRepository.CanvasBackgroundType,
     fingerGesturesEnabled: Boolean,
-    photoUri: String?,
+    images: List<PlacedImage>,
+    selectedImageId: Long?,
     modifier: Modifier = Modifier,
-    onPhotoLoaded: (IntSize?) -> Unit,
+    onSelectImage: (Long?) -> Unit,
+    onImageTransformStart: (Long) -> Boolean,
+    onImageTransform: (x: Float, y: Float, w: Float) -> Unit,
+    onImageTransformEnd: () -> Unit,
     onAddStroke: (DrawStroke) -> Unit,
     onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>) -> Unit,
     onMeasure: (start: Offset, end: Offset, width: Float, labelSize: Float) -> Unit,
@@ -129,6 +149,7 @@ fun CanvasSurface(
     onStylusButtonPressed: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
+    val selectionColor = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -148,7 +169,13 @@ fun CanvasSurface(
     val measureLabelNow by rememberUpdatedState(measureLabelSizePx)
     val measure by rememberUpdatedState(onMeasure)
     val measurementTap by rememberUpdatedState(onMeasurementTap)
-    val photoLoaded by rememberUpdatedState(onPhotoLoaded)
+    val imagesNow by rememberUpdatedState(images)
+    val selectedNow by rememberUpdatedState(selectedImageId)
+    val selectImage by rememberUpdatedState(onSelectImage)
+    val imageStart by rememberUpdatedState(onImageTransformStart)
+    val imageTransform by rememberUpdatedState(onImageTransform)
+    val imageEnd by rememberUpdatedState(onImageTransformEnd)
+    val handleRadiusPx = with(LocalDensity.current) { 14.dp.toPx() }
     val fingerGestures by rememberUpdatedState(fingerGesturesEnabled)
     val addStroke by rememberUpdatedState(onAddStroke)
     val strokesNow by rememberUpdatedState(strokes)
@@ -174,26 +201,33 @@ fun CanvasSurface(
     var erasedTextIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var erasedMeasurementIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    // The page's photo, drawn at its pixel size at the world origin
-    var photo by remember(photoUri) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(photoUri) {
-        val uriString = photoUri ?: run { photo = null; photoLoaded(null); return@LaunchedEffect }
-        try {
-            photo = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uriString.toUri())?.use {
-                    android.graphics.BitmapFactory.decodeStream(it)
-                }?.asImageBitmap()
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("CanvasSurface", "Error loading photo", e)
-        } catch (e: OutOfMemoryError) {
-            android.util.Log.e("CanvasSurface", "Photo too large", e)
+    // The page's photos, decoded once each; with several photos they are decoded smaller
+    val bitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val files = remember(images) { images.map { it.file }.distinct() }
+    LaunchedEffect(files) {
+        bitmaps.keys.filter { it !in files }.forEach { bitmaps.remove(it) }
+        val maxSide = when {
+            files.size <= 1 -> 0
+            files.size <= 3 -> 2048
+            else -> 1600
         }
-        photoLoaded(photo?.let { IntSize(it.width, it.height) })
+        for (f in files) {
+            if (f in bitmaps) continue
+            val bmp = withContext(Dispatchers.IO) { PhotoStore.decode(context, f, maxSide) }
+            if (bmp != null) bitmaps[f] = bmp.asImageBitmap()
+            else android.util.Log.w("CanvasSurface", "Photo missing or too large: $f")
+        }
+    }
+
+    fun imageAt(world: Offset): PlacedImage? = imagesNow.lastOrNull { it.contains(world) }
+
+    fun onResizeHandle(img: PlacedImage, screen: Offset): Boolean {
+        val corner = viewport.toScreen(Offset(img.right, img.bottom))
+        return (corner - screen).getDistance() <= handleRadiusPx * 2f
     }
 
     fun hitMeasurement(world: Offset, threshold: Float): Measurement? =
-        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(it, world, threshold) }
+        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(context, it, world, threshold) }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
         textsNow.lastOrNull { TextBounds.of(context, it).inflate(slop).contains(world) }
@@ -380,8 +414,18 @@ fun CanvasSurface(
                         clearStroke()
                     }
 
+                    // Move tool on the selected photo: its corner resizes it, the rest moves it
+                    val selected = if (effectiveTool == ForkTool.HAND) imagesNow.firstOrNull { it.id == selectedNow } else null
+                    val imageGrab = when {
+                        selected == null -> null
+                        onResizeHandle(selected, down.position) -> GestureMode.IMAGE_RESIZE
+                        selected.contains(downWorld) -> GestureMode.IMAGE_MOVE
+                        else -> null
+                    }
+                    var imageTransforming = false
+
                     var mode = when (effectiveTool) {
-                        ForkTool.HAND -> GestureMode.PAN
+                        ForkTool.HAND -> GestureMode.HAND_PENDING
                         ForkTool.TEXT -> GestureMode.TEXT_PENDING
                         else -> GestureMode.DRAW
                     }
@@ -417,6 +461,10 @@ fun CanvasSurface(
                             }
                             draggingTextId = null
                             textDragDelta = Offset.Zero
+                            if (imageTransforming) {
+                                imageEnd()
+                                imageTransforming = false
+                            }
                             mode = GestureMode.TRANSFORM
                         }
 
@@ -438,6 +486,39 @@ fun CanvasSurface(
                             GestureMode.PAN -> {
                                 val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
                                 viewport.panBy(c.positionChange())
+                                c.consume()
+                            }
+
+                            GestureMode.HAND_PENDING -> {
+                                val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
+                                val delta = c.positionChange()
+                                travel += delta.getDistance()
+                                if (travel > slop) {
+                                    mode = if (imageGrab != null && selected != null && imageStart(selected.id)) {
+                                        imageTransforming = true
+                                        HapticUtil.performToggleOn(haptics)
+                                        imageGrab
+                                    } else {
+                                        viewport.panBy(c.position - down.position)
+                                        GestureMode.PAN
+                                    }
+                                }
+                                c.consume()
+                            }
+
+                            GestureMode.IMAGE_MOVE, GestureMode.IMAGE_RESIZE -> {
+                                val c = event.changes.firstOrNull { it.id == primaryId } ?: pressed.first()
+                                val start = selected
+                                if (start != null) {
+                                    val pw = viewport.toWorld(c.position)
+                                    if (mode == GestureMode.IMAGE_MOVE) {
+                                        imageTransform(start.x + pw.x - downWorld.x, start.y + pw.y - downWorld.y, start.w)
+                                    } else {
+                                        val sx = (pw.x - start.x) / start.w
+                                        val sy = (pw.y - start.y) / start.h
+                                        imageTransform(start.x, start.y, start.w * maxOf(sx, sy).coerceAtLeast(0.05f))
+                                    }
+                                }
                                 c.consume()
                             }
 
@@ -520,6 +601,18 @@ fun CanvasSurface(
                             HapticUtil.performClick(haptics)
                         }
 
+                        GestureMode.HAND_PENDING -> {
+                            // A tap with the move tool selects the photo under it (or clears it)
+                            val hit = imageAt(downWorld)
+                            if (hit?.id != selectedNow) HapticUtil.performClick(haptics)
+                            selectImage(hit?.id)
+                        }
+
+                        GestureMode.IMAGE_MOVE, GestureMode.IMAGE_RESIZE -> if (imageTransforming) {
+                            imageEnd()
+                            imageTransforming = false
+                        }
+
                         GestureMode.TEXT_DRAG -> {
                             val id = draggingTextId
                             val item = textsNow.firstOrNull { it.id == id }
@@ -577,7 +670,8 @@ fun CanvasSurface(
             strokes = strokes,
             texts = texts,
             measurements = measurements,
-            photo = photo,
+            images = images,
+            bitmaps = bitmaps,
             scale = scale,
             offsetX = offsetX,
             offsetY = offsetY,
@@ -587,6 +681,17 @@ fun CanvasSurface(
             draggingTextId = draggingTextId,
             textDragDelta = textDragDelta
         )
+
+        // Selected photo: an outline and a corner handle to resize it
+        images.firstOrNull { it.id == selectedImageId }?.let { img ->
+            val tl = screen(Offset(img.x, img.y))
+            val br = screen(Offset(img.right, img.bottom))
+            val outline = Size(br.x - tl.x, br.y - tl.y)
+            drawRect(Color.Black.copy(alpha = 0.35f), tl, outline, style = Stroke(width = 5f))
+            drawRect(selectionColor, tl, outline, style = Stroke(width = 3f))
+            drawCircle(Color.White, handleRadiusPx, br)
+            drawCircle(selectionColor, handleRadiusPx - 3f, br)
+        }
 
         // A measurement waiting for its value in the dialog
         pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale) }

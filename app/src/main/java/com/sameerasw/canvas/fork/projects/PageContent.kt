@@ -9,24 +9,114 @@ import com.sameerasw.canvas.model.DrawStroke
 import kotlin.math.hypot
 
 /**
- * What a page holds besides its photo, stored as JSON (Gson, same adapters as upstream).
- * Every field has a default so Gson uses the no-arg constructor and older JSON keeps working.
+ * What a page holds: its photos, strokes, text and measurements, stored as JSON (Gson, same
+ * adapters as upstream). Every field has a default so Gson uses the no-arg constructor and older
+ * JSON keeps working (pages from before multiple photos keep their one photo in the page row;
+ * ProjectRepository.loadContent turns it into the first image).
  */
 @Keep
 data class PageContent(
     val strokes: List<DrawStroke> = emptyList(),
     val texts: List<TextItem> = emptyList(),
-    val measurements: List<Measurement> = emptyList()
+    val measurements: List<Measurement> = emptyList(),
+    val images: List<PlacedImage> = emptyList()
 ) {
     /** Gson can leave non-null Kotlin lists null when the JSON says null; never pass that on. */
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
     fun sanitized(): PageContent = PageContent(
-        strokes = (strokes ?: emptyList()).filter { it != null && it.points != null },
+        strokes = (strokes ?: emptyList()).filter { it != null && it.points != null && it.points.none { p -> p == null } },
         texts = (texts ?: emptyList()).filter { it != null && it.text != null },
-        measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized() }
+        measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized() },
+        images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f }
     )
 
+    /** No drawing, text or measurements (photos not counted). */
     val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty()
+
+    /** File name of the first photo, kept in the page row for covers and older code. */
+    val coverPhoto: String? get() = images.firstOrNull()?.file
+}
+
+/**
+ * A photo placed on a page: its file in PhotoStore and the world rectangle it fills. The first
+ * photo of a page sits at the origin at its pixel size; more photos are placed beside it.
+ */
+@Keep
+data class PlacedImage(
+    val id: Long = 0L,
+    val file: String = "",
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val w: Float = 0f,
+    val h: Float = 0f
+) {
+    val right: Float get() = x + w
+    val bottom: Float get() = y + h
+
+    fun contains(p: Offset, slop: Float = 0f): Boolean =
+        p.x >= x - slop && p.x <= right + slop && p.y >= y - slop && p.y <= bottom + slop
+}
+
+/** Which strokes (by index), texts and measurements sit entirely on a photo. */
+data class Attached(val strokes: Set<Int>, val texts: Set<Long>, val measurements: Set<Long>) {
+    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && measurements.isEmpty()
+}
+
+/** Everything drawn entirely on [img]: it moves and scales with the photo. */
+fun PageContent.attachedTo(img: PlacedImage): Attached = Attached(
+    strokes = strokes.indices.filter { i ->
+        val pts = strokes[i].points
+        pts.isNotEmpty() && pts.all { img.contains(it) }
+    }.toSet(),
+    texts = texts.filter { img.contains(Offset(it.x, it.y)) }.map { it.id }.toSet(),
+    measurements = measurements.filter { img.contains(it.start) && img.contains(it.end) }.map { it.id }.toSet()
+)
+
+/**
+ * Moves and scales the [attached] items the way [from] became [to] (same aspect ratio), so
+ * drawings stay on the spot of the photo they were made on.
+ */
+fun PageContent.moveAttached(attached: Attached, from: PlacedImage, to: PlacedImage): PageContent {
+    if (attached.isEmpty || from.w <= 0f) return this
+    val s = to.w / from.w
+    fun map(p: Offset) = Offset(to.x + (p.x - from.x) * s, to.y + (p.y - from.y) * s)
+    return copy(
+        strokes = strokes.mapIndexed { i, st ->
+            if (i !in attached.strokes) st else st.copy(
+                points = st.points.map(::map),
+                width = st.width * s,
+                stylusPoints = st.stylusPoints?.map { it.copy(offset = map(it.offset)) }
+            )
+        },
+        texts = texts.map { t ->
+            if (t.id !in attached.texts) t else {
+                val p = map(Offset(t.x, t.y))
+                t.copy(x = p.x, y = p.y, size = t.size * s)
+            }
+        },
+        measurements = measurements.map { m ->
+            if (m.id !in attached.measurements) m else {
+                val a = map(m.start)
+                val b = map(m.end)
+                m.copy(x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y, width = m.width * s, labelSize = m.labelSize * s)
+            }
+        }
+    )
+}
+
+/**
+ * Where a new photo of [pixelW] x [pixelH] goes: at the origin at its pixel size on an empty
+ * page, otherwise to the right of everything already there, scaled to the first photo's height.
+ */
+fun PageContent.placeNewImage(id: Long, file: String, pixelW: Int, pixelH: Int, contentRight: Float?, contentTop: Float?): PlacedImage {
+    val first = images.firstOrNull()
+    if (first == null && contentRight == null) return PlacedImage(id, file, 0f, 0f, pixelW.toFloat(), pixelH.toFloat())
+    val h = first?.h ?: pixelH.toFloat()
+    val w = h * pixelW / pixelH.coerceAtLeast(1)
+    val gap = h * 0.04f
+    val x = (contentRight ?: images.maxOf { it.right }) + gap
+    val y = first?.y ?: (contentTop ?: 0f)
+    return PlacedImage(id, file, x, y, w, h)
 }
 
 /** Units a measurement can be noted in. [key] is what is stored. */

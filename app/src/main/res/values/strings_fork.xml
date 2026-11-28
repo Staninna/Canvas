@@ -24,7 +24,7 @@
     <string name="label_color">Color</string>
     <string name="label_style">Style</string>
     <string name="label_size_value">%1$d px</string>
-    <string name="hint_hand">Drag to move around. Pinch with two fingers to zoom with any tool.</string>
+    <string name="hint_hand">Drag to move around. Tap a photo to select it, then drag it or its corner to move or resize it. Pinch with two fingers to zoom with any tool.</string>
     <string name="hint_text">Tap to add text. Tap text to edit it, drag it to move it.</string>
 
     <!-- Top bar -->
@@ -124,14 +124,17 @@
     <string name="add_page_title">Add a page</string>
     <string name="action_add_page">Add page</string>
     <string name="action_take_photo">Take photo</string>
-    <string name="action_retake_photo">Take a new photo</string>
-    <string name="action_choose_photo">Choose photo</string>
-    <string name="action_replace_photo">Replace photo</string>
     <string name="action_remove_photo">Remove photo</string>
+    <string name="action_add_photos">Add photos</string>
+    <string name="action_arrange_photos">Move or resize photos</string>
+    <string name="action_done">Done</string>
+    <string name="msg_arrange_photos_hint">Tap a photo to select it, drag it to move, drag its corner to resize</string>
     <string name="action_choose_photos">Choose photos</string>
     <string name="action_blank_page">Blank page</string>
     <string name="add_page_camera_desc">Snap the fabric, pattern or piece</string>
-    <string name="add_page_gallery_desc">Pick one or more from your photos</string>
+    <string name="add_page_gallery_desc">Each photo becomes its own page</string>
+    <string name="action_photos_one_page">Several photos on one page</string>
+    <string name="add_page_one_page_desc">Pick photos to lay out side by side on one page</string>
     <string name="add_page_blank_desc">Sketch and take notes</string>
     <string name="rename_page_title">Rename page</string>
     <string name="rename_page_hint">e.g. Front bodice</string>
@@ -151,6 +154,7 @@
     <string name="msg_photo_failed">Couldn’t add that photo</string>
     <string name="msg_some_photos_failed">Some photos couldn’t be added</string>
     <string name="msg_no_camera">No camera app available</string>
+    <string name="msg_no_app">No app on this phone can do that</string>
 
     <!-- Measure tool (fork) -->
     <string name="tool_measure">Measure</string>

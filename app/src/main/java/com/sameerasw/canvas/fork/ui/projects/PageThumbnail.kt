@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.sameerasw.canvas.fork.projects.PageEntity
 import com.sameerasw.canvas.fork.projects.PhotoStore
@@ -57,24 +56,27 @@ object ThumbnailCache {
         return withContext(Dispatchers.Default) {
             val repo = ProjectRepository.get(context)
             val entity = page ?: repo.page(pageId) ?: return@withContext null
-            val content = repo.parse(entity.contentJson)
-            val name = entity.photoFile
-            val worldSize = name?.let { PhotoStore.size(context, it) }?.let { IntSize(it.first, it.second) }
-            val photo = name?.let { PhotoStore.decode(context, it, SIDE) }
+            val content = repo.loadContent(entity)
+            // Each photo at roughly thumbnail size; a missing photo is just left out
+            val bitmaps = HashMap<String, android.graphics.Bitmap>()
             try {
+                content.images.map { it.file }.distinct().forEach { name ->
+                    PhotoStore.decode(context, name, SIDE)?.let { bitmaps[name] = it }
+                }
                 PageRenderer.renderPage(
                     context = context,
                     content = content,
-                    photo = photo,
-                    photoWorldSize = worldSize,
+                    bitmaps = bitmaps,
                     maxSide = SIDE,
                     background = background,
                     margin = 32f
                 )?.asImageBitmap()?.also { memory.put(k, it) }
             } catch (e: Exception) {
                 null
+            } catch (e: OutOfMemoryError) {
+                null
             } finally {
-                photo?.recycle()
+                bitmaps.values.forEach { it.recycle() }
             }
         }
     }

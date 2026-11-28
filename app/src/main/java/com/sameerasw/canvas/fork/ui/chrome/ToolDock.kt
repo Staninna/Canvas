@@ -124,7 +124,7 @@ fun ToolDock(
                         Modifier
                             .offset(x = indicatorX)
                             .size(cell)
-                            .clip(RoundedCornerShape(corner))
+                            .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                             .background(MaterialTheme.colorScheme.primary)
                     )
                     Row {
@@ -246,7 +246,7 @@ private fun ColorSizeSwatch(
         ) {
             Box(
                 Modifier
-                    .size(dot)
+                    .size(dot.coerceAtLeast(0.dp))
                     .clip(CircleShape)
                     .background(if (onColorIsLight) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.8f))
             )

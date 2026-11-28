@@ -8,19 +8,27 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.fork.projects.Measurement
+import com.sameerasw.canvas.fork.projects.Attached
 import com.sameerasw.canvas.fork.projects.PageContent
+import com.sameerasw.canvas.fork.projects.PlacedImage
+import com.sameerasw.canvas.fork.projects.attachedTo
+import com.sameerasw.canvas.fork.projects.moveAttached
+import com.sameerasw.canvas.fork.projects.placeNewImage
+import com.sameerasw.canvas.fork.ui.PageRenderer
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.ProjectRepository
 import com.sameerasw.canvas.model.DrawStroke
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * The page being edited: its strokes, text, measurements and photo, with undo/redo, saved to
+ * The page being edited: its photos, strokes, text and measurements, with undo/redo, saved to
  * the project store shortly after every change.
  *
  * Upstream's CanvasViewModel can only hold its one canvas, so pages get this instead; the
@@ -34,7 +42,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val strokes: List<DrawStroke>,
         val texts: List<TextItem>,
         val measurements: List<Measurement>,
-        val photo: String?
+        val images: List<PlacedImage>
     )
 
     private var projectId: Long = 0L
@@ -52,9 +60,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _measurements = MutableStateFlow<List<Measurement>>(emptyList())
     val measurements = _measurements.asStateFlow()
 
-    private val _photo = MutableStateFlow<String?>(null)
-    /** File name of the page's photo in PhotoStore. */
-    val photo = _photo.asStateFlow()
+    private val _images = MutableStateFlow<List<PlacedImage>>(emptyList())
+    /** The page's photos, in drawing order (last on top). */
+    val images = _images.asStateFlow()
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo = _canUndo.asStateFlow()
@@ -98,7 +106,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 pendingPage = null
                 return@launch
             }
-            val content = repo.parse(page.contentJson)
+            val content = repo.loadContent(page)
             undoStack.clear()
             redoStack.clear()
             _canUndo.value = false
@@ -107,7 +115,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _strokes.value = content.strokes
             _texts.value = content.texts
             _measurements.value = content.measurements
-            _photo.value = page.photoFile
+            _images.value = content.images
+            transform = null
             dirty = false
             _pageId.value = pageId
             pendingPage = null
@@ -125,12 +134,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val id = _pageId.value ?: return
         if (!dirty) return
         dirty = false
-        repo.savePage(
-            id,
-            projectId,
-            PageContent(_strokes.value, _texts.value, _measurements.value),
-            _photo.value
-        )
+        repo.savePage(id, projectId, currentContent())
     }
 
     private fun changed() {
@@ -143,13 +147,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _photo.value)
+    private fun snapshot() = Snapshot(_strokes.value, _texts.value, _measurements.value, _images.value)
 
     private fun restore(s: Snapshot) {
         _strokes.value = s.strokes
         _texts.value = s.texts
         _measurements.value = s.measurements
-        _photo.value = s.photo
+        _images.value = s.images
     }
 
     /** Records the current state for undo, then applies [change] and schedules a save. */
@@ -196,31 +200,92 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Sets or replaces (or with null removes) the page's photo. The old file stays for undo. */
-    fun setPhoto(name: String?) = edit { _photo.value = name }
-
     /**
-     * Copies a picked or captured photo into app storage and puts it on the open page. Runs in the
-     * ViewModel, so rotating the phone meanwhile does not lose it.
+     * Copies picked or captured photos into app storage and places them on the open page, beside
+     * what is already there, in one undo step. Runs in the ViewModel, so rotating the phone
+     * meanwhile does not lose them.
      */
-    fun importPhoto(uri: Uri) {
+    fun importPhotos(uris: List<Uri>) {
         val target = _pageId.value ?: return
+        if (uris.isEmpty()) return
         _importingPhoto.value = true
         viewModelScope.launch {
-            val name = repo.importPhoto(uri)
-            _importingPhoto.value = false
-            when {
-                name == null -> _photoImportFailed.value = true
-                _pageId.value == target -> setPhoto(name)
+            val names = uris.mapNotNull { repo.importPhoto(it) }
+            val sized = withContext(Dispatchers.IO) {
+                names.mapNotNull { n -> PhotoStore.size(getApplication(), n)?.let { n to it } }
             }
+            _importingPhoto.value = false
+            if (sized.size < uris.size) _photoImportFailed.value = true
+            if (sized.isEmpty() || _pageId.value != target) return@launch
+            addImages(sized)
         }
+    }
+
+    private fun addImages(files: List<Pair<String, Pair<Int, Int>>>) = edit {
+        var content = currentContent()
+        val bounds = PageRenderer.contentBounds(getApplication(), content)
+        var right = bounds?.right
+        val top = bounds?.top
+        var nextId = (content.images.maxOfOrNull { it.id } ?: 0L) + 1L
+        files.forEach { (name, size) ->
+            val img = content.placeNewImage(nextId++, name, size.first, size.second, right, top)
+            content = content.copy(images = content.images + img)
+            right = img.right
+        }
+        _images.value = content.images
+    }
+
+    /** Removes a photo from the page (drawings on it stay). The file stays for undo. */
+    fun removeImage(id: Long) = edit { _images.value = _images.value.filterNot { it.id == id } }
+
+    private class Transform(val base: Snapshot, val start: PlacedImage, val attached: Attached)
+    private var transform: Transform? = null
+
+    /**
+     * Starts moving or resizing photo [id]: one undo step for the whole drag. Drawings that sit
+     * entirely on the photo go along with it. The photo comes to the front.
+     */
+    fun beginImageTransform(id: Long): Boolean {
+        if (_pageId.value == null) return false
+        val img = _images.value.firstOrNull { it.id == id } ?: return false
+        undoStack.addLast(snapshot())
+        if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        redoStack.clear()
+        _canUndo.value = true
+        _canRedo.value = false
+        val front = _images.value.filterNot { it.id == id } + img
+        _images.value = front
+        val base = snapshot()
+        transform = Transform(base, img, currentContent().attachedTo(img))
+        return true
+    }
+
+    /** Puts the photo being transformed at [x], [y] with width [w] (height follows the aspect ratio). */
+    fun updateImageTransform(x: Float, y: Float, w: Float) {
+        val t = transform ?: return
+        val start = t.start
+        val width = w.coerceAtLeast(start.w * 0.05f)
+        val moved = start.copy(x = x, y = y, w = width, h = width * start.h / start.w)
+        val base = t.base
+        val content = PageContent(base.strokes, base.texts, base.measurements, base.images)
+            .moveAttached(t.attached, start, moved)
+        _strokes.value = content.strokes
+        _texts.value = content.texts
+        _measurements.value = content.measurements
+        _images.value = base.images.map { if (it.id == start.id) moved else it }
+    }
+
+    fun endImageTransform() {
+        if (transform == null) return
+        transform = null
+        changed()
     }
 
     fun clearPhotoImportFailed() {
         _photoImportFailed.value = false
     }
 
-    /** Removes the drawing and notes but keeps the photo. */
+    /** Removes the drawing and notes but keeps the photos. */
     fun clearAnnotations() = edit {
         _strokes.value = emptyList()
         _texts.value = emptyList()
@@ -257,10 +322,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         changed()
     }
 
-    /** The photo as a `file://` URI for drawing, or null. */
-    fun photoUri(name: String?): String? = PhotoStore.uriString(getApplication(), name)
-
-    fun currentContent() = PageContent(_strokes.value, _texts.value, _measurements.value)
+    fun currentContent() = PageContent(_strokes.value, _texts.value, _measurements.value, _images.value)
 
     override fun onCleared() {
         flush()

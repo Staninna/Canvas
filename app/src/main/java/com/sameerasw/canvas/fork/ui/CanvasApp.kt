@@ -22,6 +22,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import com.sameerasw.canvas.fork.ui.safeLaunch
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -107,7 +112,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The page editor: one page of a project, its photo and everything drawn on it.
+ * The page editor: one page of a project, its photos and everything drawn on it.
  * [viewModel] (upstream's) still supplies blur and notes-role state; the page itself is in [editor].
  */
 @Composable
@@ -129,8 +134,9 @@ fun CanvasApp(
     val strokes by editor.strokes.collectAsState()
     val texts by editor.texts.collectAsState()
     val measurements by editor.measurements.collectAsState()
-    val photo by editor.photo.collectAsState()
-    val photoUri = remember(photo) { editor.photoUri(photo) }
+    val images by editor.images.collectAsState()
+    var selectedImageId by remember { mutableStateOf<Long?>(null) }
+    val selectedImage = images.firstOrNull { it.id == selectedImageId }
     val canUndo by editor.canUndo.collectAsState()
     val editCount by editor.editCount.collectAsState()
     var undoSnackStep by remember { mutableStateOf<Int?>(null) }
@@ -159,7 +165,7 @@ fun CanvasApp(
 
     // Tools (survive rotation)
     val dark = isAppInDarkTheme()
-    var currentTool by rememberSaveable { mutableStateOf(if (photo != null) ForkTool.MEASURE else ForkTool.PEN) }
+    var currentTool by rememberSaveable { mutableStateOf(if (images.isNotEmpty()) ForkTool.MEASURE else ForkTool.PEN) }
     var colorArgb by rememberSaveable { mutableStateOf(if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()) }
     val currentColor = Color(colorArgb)
     var penStyle by rememberSaveable { mutableStateOf(PenStyle.NORMAL) }
@@ -193,8 +199,7 @@ fun CanvasApp(
     var pendingTextValue by remember { mutableStateOf("") }
     var selectedTextId by remember { mutableStateOf<Long?>(null) }
     var canvasViewSize by remember { mutableStateOf(IntSize(1, 1)) }
-    var photoSize by remember { mutableStateOf<IntSize?>(null) }
-    var fittedTo by remember { mutableStateOf<IntSize?>(null) }
+    var fittedTo by remember { mutableStateOf<Set<Long>?>(null) }
     var pendingMeasurement by remember { mutableStateOf<Measurement?>(null) }
     var editingMeasurementId by remember { mutableStateOf<Long?>(null) }
     val importingPhoto by editor.importingPhoto.collectAsState()
@@ -218,30 +223,42 @@ fun CanvasApp(
         }
     }
 
-    // A photo opens fitted between the toolbars; that view is also where "reset zoom" goes.
+    // Photos open fitted between the toolbars; that view is also where "reset zoom" goes. When a
+    // photo is added or removed, the view glides to show them all again (moving one does not).
     val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
-    LaunchedEffect(photoSize, canvasViewSize) {
-        val size = photoSize ?: return@LaunchedEffect
-        if (size == fittedTo || canvasViewSize.width <= 1) return@LaunchedEffect
+    val imageIds = remember(images) { images.map { it.id }.toSet() }
+    LaunchedEffect(imageIds, canvasViewSize) {
+        if (imageIds == fittedTo || canvasViewSize.width <= 1) return@LaunchedEffect
+        val firstFit = fittedTo == null
+        fittedTo = imageIds
+        val bounds = PageRenderer.imageBounds(images) ?: return@LaunchedEffect
         with(density) {
             viewport.fitHome(
-                worldW = size.width.toFloat(),
-                worldH = size.height.toFloat(),
+                worldW = bounds.width,
+                worldH = bounds.height,
                 viewW = canvasViewSize.width.toFloat(),
                 viewH = canvasViewSize.height.toFloat(),
                 top = statusTopPx + 72.dp.toPx(),
                 bottom = navBottomPx + 92.dp.toPx(),
-                side = 12.dp.toPx()
+                side = 12.dp.toPx(),
+                left = bounds.left,
+                worldTop = bounds.top,
+                jump = firstFit
             )
         }
-        fittedTo = size
+        if (!firstFit) viewport.animateReset()
     }
+    // A removed photo cannot stay selected; selection only makes sense with the move tool
+    LaunchedEffect(imageIds) { if (selectedImageId != null && selectedImageId !in imageIds) selectedImageId = null }
+    LaunchedEffect(currentTool) { if (currentTool != ForkTool.HAND) selectedImageId = null }
 
-    // Photo for this page: from the camera or the photo picker, copied into app storage
+    // Photos for this page: from the camera or the photo picker (several at once), copied into
+    // app storage and placed beside what is already there
     var cameraTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    fun usePhoto(uri: Uri) {
-        editor.importPhoto(uri)
+    fun usePhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        editor.importPhotos(uris)
         currentTool = ForkTool.MEASURE
     }
     LaunchedEffect(photoImportFailed) {
@@ -253,10 +270,10 @@ fun CanvasApp(
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val target = cameraTarget
         cameraTarget = null
-        if (ok && target != null) usePhoto(Uri.parse(target))
+        if (ok && target != null) usePhotos(listOf(Uri.parse(target)))
     }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) usePhoto(uri)
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { uris ->
+        usePhotos(uris)
     }
     fun launchCamera() {
         try {
@@ -273,15 +290,22 @@ fun CanvasApp(
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            CanvasSharingHelper.exportCanvas(context, editor.currentContent().toUpstreamModel(photoUri), uri)
-            message(context.getString(R.string.msg_canvas_exported))
+            // Upstream's format holds one background photo: the first one, at the origin
+            val firstUri = images.firstOrNull()?.let { PhotoStore.uriString(context, it.file) }
+            val ok = try {
+                CanvasSharingHelper.exportCanvas(context, editor.currentContent().toUpstreamModel(firstUri), uri)
+                true
+            } catch (e: Exception) {
+                false
+            }
+            message(context.getString(if (ok) R.string.msg_canvas_exported else R.string.msg_export_failed))
         }
     }
 
     val pageBackground = MaterialTheme.colorScheme.background
     fun share() {
         val content = editor.currentContent()
-        if (content.isEmpty && photo == null) {
+        if (content.isEmpty && content.images.isEmpty()) {
             message(context.getString(R.string.msg_nothing_to_export))
             return
         }
@@ -290,21 +314,24 @@ fun CanvasApp(
             try {
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val bmp = withContext(Dispatchers.Default) {
-                    val name = photo
-                    val photoBitmap = name?.let { PhotoStore.decode(context, it) }
+                    val files = content.images.map { it.file }.distinct()
+                    val decodeSide = if (files.size <= 1) 0 else 2048
+                    val bitmaps = HashMap<String, Bitmap>()
                     try {
+                        files.forEach { f -> PhotoStore.decode(context, f, decodeSide)?.let { bitmaps[f] = it } }
                         PageRenderer.renderPage(
                             context = context,
                             content = content,
-                            photo = photoBitmap,
-                            photoWorldSize = photoBitmap?.let { IntSize(it.width, it.height) },
+                            bitmaps = bitmaps,
                             maxSide = 3072,
                             background = pageBackground
                         )
                     } catch (e: OutOfMemoryError) {
                         null
+                    } catch (e: Exception) {
+                        null
                     } finally {
-                        photoBitmap?.recycle()
+                        bitmaps.values.forEach { it.recycle() }
                     }
                 }
                 val uri = bmp?.let {
@@ -377,11 +404,15 @@ fun CanvasApp(
                 measureLabelSizePx = with(density) { 15.dp.toPx() },
                 canvasBackground = canvasBackground,
                 fingerGesturesEnabled = fingerGestures,
-                photoUri = photoUri,
+                images = images,
+                selectedImageId = selectedImageId,
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { canvasViewSize = it },
-                onPhotoLoaded = { photoSize = it },
+                onSelectImage = { selectedImageId = it },
+                onImageTransformStart = { editor.beginImageTransform(it) },
+                onImageTransform = { x, y, w -> editor.updateImageTransform(x, y, w) },
+                onImageTransformEnd = { editor.endImageTransform() },
                 onAddStroke = { editor.addStroke(it) },
                 onErase = { erased, textIds, measurementIds -> editor.erase(erased, textIds, measurementIds) },
                 onMeasure = { start, end, width, labelSize ->
@@ -457,21 +488,26 @@ fun CanvasApp(
             zoomPercent = viewport.zoomPercent,
             showZoom = viewport.isTransformed,
             sharing = sharing || importingPhoto,
-            hasPhoto = photo != null,
+            hasPhoto = images.isNotEmpty(),
             onBack = onBack,
             onUndo = { editor.undo() },
             onRedo = { editor.redo() },
             onResetZoom = { scope.launch { viewport.animateReset() } },
             onShare = { share() },
             onTakePhoto = { launchCamera() },
-            onPickPhoto = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            onRemovePhoto = {
-                editor.setPhoto(null)
-                message(context.getString(R.string.msg_photo_removed), undoable = true)
+            onPickPhoto = {
+                pickPhotos.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
+                    message(context.getString(R.string.msg_no_app))
+                }
+            },
+            onArrangePhotos = {
+                currentTool = ForkTool.HAND
+                selectedImageId = images.lastOrNull()?.id
+                message(context.getString(R.string.msg_arrange_photos_hint))
             },
             onExportFile = {
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                exportFile.launch("canvas-$ts.canvas")
+                exportFile.safeLaunch("canvas-$ts.canvas") { message(context.getString(R.string.msg_no_app)) }
             },
             onInvert = {
                 editor.invert()
@@ -484,6 +520,43 @@ fun CanvasApp(
                 .align(Alignment.TopCenter)
                 .graphicsLayer { alpha = chromeAlpha }
         )
+
+        // Actions for the selected photo (move tool): remove it, or finish
+        AnimatedVisibility(
+            visible = selectedImage != null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 76.dp),
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.9f)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 6.dp,
+                tonalElevation = 2.dp
+            ) {
+                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        selectedImageId?.let { id ->
+                            editor.removeImage(id)
+                            selectedImageId = null
+                            message(context.getString(R.string.msg_photo_removed), undoable = true)
+                        }
+                    }) {
+                        Icon(painterResource(R.drawable.rounded_delete_24), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.action_remove_photo), color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { selectedImageId = null }) {
+                        Icon(painterResource(R.drawable.rounded_check_24), null, Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.action_done))
+                    }
+                }
+            }
+        }
 
         Column(
             Modifier
@@ -679,7 +752,18 @@ fun CanvasApp(
                 initialLabel = dialogMeasurement.label,
                 initialValue = dialogMeasurement.value,
                 initialUnit = if (editingMeasurement != null) dialogMeasurement.measureUnit else defaultUnit,
-                estimate = { unit -> MeasureFormat.estimate(dialogMeasurement.pixelLength, unit, others) },
+                estimate = { unit ->
+                    // Only measurements on the same photo share its scale
+                    val mid = Offset(
+                        (dialogMeasurement.x1 + dialogMeasurement.x2) / 2f,
+                        (dialogMeasurement.y1 + dialogMeasurement.y2) / 2f
+                    )
+                    val onPhoto = images.lastOrNull { it.contains(mid) }
+                    val sameScale = if (onPhoto == null) others else others.filter {
+                        images.lastOrNull { img -> img.contains(Offset((it.x1 + it.x2) / 2f, (it.y1 + it.y2) / 2f)) }?.id == onPhoto.id
+                    }
+                    MeasureFormat.estimate(dialogMeasurement.pixelLength, unit, sameScale)
+                },
                 recentLabels = others.asReversed().map { it.label },
                 onConfirm = { label, value, unit ->
                     val done = dialogMeasurement.copy(label = label, value = value, unit = unit.key)
@@ -706,3 +790,5 @@ fun CanvasApp(
 }
 
 private fun Color.toArgbInt(): Int = toArgb()
+
+private const val MAX_PICK = 30
