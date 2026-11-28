@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.core.net.toUri
+import androidx.room.withTransaction
 import com.google.gson.Gson
 import com.sameerasw.canvas.CanvasModel
 import com.sameerasw.canvas.R
@@ -14,14 +15,14 @@ import com.sameerasw.canvas.util.GsonProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -33,14 +34,19 @@ import java.io.File
  */
 class ProjectRepository private constructor(context: Context) {
     private val app = context.applicationContext
-    private val dao = ProjectDatabase.get(app).dao()
+    private val db = ProjectDatabase.get(app)
+    private val dao = db.dao()
     private val gson: Gson = GsonProvider.create()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val writeLane = Dispatchers.IO.limitedParallelism(1)
     private val writes = CoroutineScope(SupervisorJob() + writeLane)
-    private val startupLock = Mutex()
-    private var started = false
+
+    /** For work that must finish even if the screen that started it goes away (imports, startup). */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Runs [block] in the app-wide scope: cancelling the caller does not cancel the work. */
+    private suspend fun <T> detached(block: suspend () -> T): T = appScope.async { block() }.await()
 
     private val _ready = MutableStateFlow(false)
     /** True once the one-time migration and cleanup at startup are done. */
@@ -72,32 +78,37 @@ class ProjectRepository private constructor(context: Context) {
      * Once per process: copy upstream's single canvas into a first project (only the very first
      * time), drop what was deleted last session, and remove photos nothing refers to.
      */
-    suspend fun startup() = startupLock.withLock {
-        if (started) return@withLock
-        started = true
-        val cutoff = System.currentTimeMillis()
-        withContext(Dispatchers.IO) {
+    private val startupJob: Job by lazy {
+        // Runs in the app scope, so a rotation or theme change while it runs cannot cancel it.
+        appScope.launch {
+            val cutoff = System.currentTimeMillis()
             try {
-                migrateLegacyCanvas()
-            } catch (e: Exception) {
-                Log.w(TAG, "Legacy canvas migration failed", e)
-            }
-            try {
-                dao.purgeDeletedPages()
-                dao.purgeDeletedProjects()
-                PhotoStore.collectGarbage(app, dao.allPhotoFiles().toSet(), cutoff)
-                PhotoStore.clearCameraCache(app)
-            } catch (e: Exception) {
-                Log.w(TAG, "Startup cleanup skipped", e)
+                try {
+                    migrateLegacyCanvas()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Legacy canvas migration failed", e)
+                }
+                try {
+                    dao.purgeDeletedPages()
+                    dao.purgeDeletedProjects()
+                    PhotoStore.collectGarbage(app, dao.allPhotoFiles().toSet(), cutoff)
+                    PhotoStore.clearCameraCache(app, olderThan = cutoff - CAMERA_CACHE_MAX_AGE_MS)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Startup cleanup skipped", e)
+                }
+            } finally {
+                _ready.value = true
             }
         }
-        _ready.value = true
     }
+
+    /** Starts the once-per-process startup work (if not yet started) and waits for it. */
+    suspend fun startup() = startupJob.join()
 
     private suspend fun migrateLegacyCanvas() {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_MIGRATED, false)) return
-        if (dao.projectCount() == 0) {
+        run {
             val json = CanvasRepository(app).loadCanvas()
             val model = json?.let {
                 try {
@@ -116,8 +127,11 @@ class ProjectRepository private constructor(context: Context) {
                     val usable = BackgroundStore.migrate(app, stored) ?: stored
                     PhotoStore.importFrom(app, usable.toUri())
                 }
-                val projectId = insertProject(app.getString(R.string.project_default_legacy_name))
-                insertPage(projectId, PageContent(strokes, texts, emptyList()), photo)
+                // Both rows or neither: a half-done migration must not leave an empty project.
+                db.withTransaction {
+                    val projectId = insertProject(app.getString(R.string.project_default_legacy_name))
+                    insertPage(projectId, PageContent(strokes, texts, emptyList()), photo)
+                }
             }
         }
         prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
@@ -147,8 +161,8 @@ class ProjectRepository private constructor(context: Context) {
         return id
     }
 
-    suspend fun createProject(name: String): Long = withContext(writeLane) {
-        insertProject(name.trim().ifEmpty { app.getString(R.string.project_untitled) })
+    suspend fun createProject(name: String): Long = detached {
+        withContext(writeLane) { insertProject(name.trim().ifEmpty { app.getString(R.string.project_untitled) }) }
     }
 
     fun renameProject(id: Long, name: String) {
@@ -169,20 +183,28 @@ class ProjectRepository private constructor(context: Context) {
         writes.launch { dao.setProjectDeleted(id, null) }
     }
 
-    suspend fun addBlankPage(projectId: Long): Long = withContext(writeLane) {
-        insertPage(projectId, PageContent(), null)
+    suspend fun addBlankPage(projectId: Long): Long = detached {
+        withContext(writeLane) { insertPage(projectId, PageContent(), null) }
     }
 
     /** Imports each picked or captured image as a new page; returns the new page ids in order. */
-    suspend fun addPhotoPages(projectId: Long, uris: List<Uri>): List<Long> {
-        val names = uris.mapNotNull { PhotoStore.importFrom(app, it) }
-        return withContext(writeLane) {
-            names.map { insertPage(projectId, PageContent(), it) }
+    suspend fun addPhotoPages(projectId: Long, uris: List<Uri>): List<Long> = detached {
+        uris.mapNotNull { uri ->
+            val name = PhotoStore.importFrom(app, uri) ?: return@mapNotNull null
+            PhotoStore.deleteCameraCapture(app, uri)
+            withContext(writeLane) { insertPage(projectId, PageContent(), name) }
         }
     }
 
+    /** Copies a picked or captured image into app storage (also when the caller goes away). */
+    suspend fun importPhoto(uri: Uri): String? = detached {
+        PhotoStore.importFrom(app, uri)?.also { PhotoStore.deleteCameraCapture(app, uri) }
+    }
+
     /** Imports a `.canvas` file (upstream's export format) as a new page. */
-    suspend fun importCanvasFile(projectId: Long, uri: Uri): Long? {
+    suspend fun importCanvasFile(projectId: Long, uri: Uri): Long? = detached { importCanvasFileNow(projectId, uri) }
+
+    private suspend fun importCanvasFileNow(projectId: Long, uri: Uri): Long? {
         val model = CanvasSharingHelper.importCanvas(app, uri) ?: return null
         val bg = model.backgroundImageUri
         val photo = bg?.let { PhotoStore.importFrom(app, it.toUri()) }
@@ -197,7 +219,9 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** A blank page in the "Quick notes" project, for the system's "new note" shortcut. */
-    suspend fun newQuickNote(): Pair<Long, Long> = withContext(writeLane) {
+    suspend fun newQuickNote(): Pair<Long, Long> = detached { newQuickNoteNow() }
+
+    private suspend fun newQuickNoteNow(): Pair<Long, Long> = withContext(writeLane) {
         val name = app.getString(R.string.project_quick_notes)
         val projectId = dao.findProjectByName(name)?.id ?: insertProject(name)
         projectId to insertPage(projectId, PageContent(), null)
@@ -252,6 +276,7 @@ class ProjectRepository private constructor(context: Context) {
         private const val PREFS = "canvas_fork_prefs"
         private const val KEY_MIGRATED = "projects_migrated_v1"
         const val PROJECT_COLOR_COUNT = 6
+        private const val CAMERA_CACHE_MAX_AGE_MS = 24L * 60 * 60 * 1000
 
         @Volatile
         private var instance: ProjectRepository? = null

@@ -225,6 +225,8 @@ private fun PageRoute(
         }
     }
     DisposableEffect(screen.pageId) { onDispose { editor.flush() } }
+    // The editor handles back once it shows; until then back still leaves the page
+    androidx.activity.compose.BackHandler(enabled = loaded != screen.pageId) { onBack() }
     Box(Modifier.fillMaxSize()) {
         if (loaded == screen.pageId) {
             androidx.compose.runtime.key(screen.pageId) {

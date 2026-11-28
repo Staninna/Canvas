@@ -49,9 +49,20 @@ object PhotoStore {
         return FileProvider.getUriForFile(context, context.packageName + ".fileprovider", f)
     }
 
-    /** Removes leftover camera captures (they are copied into [dir] once taken). */
-    fun clearCameraCache(context: Context) {
-        File(context.cacheDir, CAMERA_DIR).listFiles()?.forEach { it.delete() }
+    /**
+     * Removes leftover camera captures older than [olderThan]. Recent ones stay: the app may have
+     * been closed while the camera was open, and the result arrives in the new process.
+     */
+    fun clearCameraCache(context: Context, olderThan: Long) {
+        File(context.cacheDir, CAMERA_DIR).listFiles()?.forEach { if (it.lastModified() < olderThan) it.delete() }
+    }
+
+    /** Deletes a capture made with [newCameraTarget] once it has been imported; ignores other URIs. */
+    fun deleteCameraCapture(context: Context, uri: Uri) {
+        if (uri.authority != context.packageName + ".fileprovider") return
+        val name = uri.lastPathSegment ?: return
+        if (!name.startsWith("capture_")) return
+        File(File(context.cacheDir, CAMERA_DIR), name).delete()
     }
 
     /**

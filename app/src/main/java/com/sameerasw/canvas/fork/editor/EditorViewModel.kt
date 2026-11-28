@@ -1,6 +1,7 @@
 package com.sameerasw.canvas.fork.editor
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.AndroidViewModel
@@ -61,6 +62,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _canRedo = MutableStateFlow(false)
     val canRedo = _canRedo.asStateFlow()
 
+    private val _editCount = MutableStateFlow(0)
+    /** Goes up with every edit, undo and redo; lets a snackbar's Undo check nothing happened since. */
+    val editCount = _editCount.asStateFlow()
+
+    private val _importingPhoto = MutableStateFlow(false)
+    val importingPhoto = _importingPhoto.asStateFlow()
+
+    private val _photoImportFailed = MutableStateFlow(false)
+    /** Set when a photo could not be read; the screen shows a message and calls [clearPhotoImportFailed]. */
+    val photoImportFailed = _photoImportFailed.asStateFlow()
+
     private val undoStack = ArrayDeque<Snapshot>()
     private val redoStack = ArrayDeque<Snapshot>()
     private var saveJob: Job? = null
@@ -70,7 +82,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Loads [pageId] (saving the page that was open first). Does nothing if it is already open. */
     fun open(pageId: Long) {
-        if (_pageId.value == pageId || pendingPage == pageId) return
+        if (pendingPage == pageId) return
+        if (_pageId.value == pageId) {
+            // Back to the page that is still loaded: drop a load of another page started meanwhile
+            loading?.cancel()
+            pendingPage = null
+            return
+        }
         flush()
         pendingPage = pageId
         loading?.cancel()
@@ -116,6 +134,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun changed() {
+        _editCount.value++
         dirty = true
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -179,6 +198,27 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Sets or replaces (or with null removes) the page's photo. The old file stays for undo. */
     fun setPhoto(name: String?) = edit { _photo.value = name }
+
+    /**
+     * Copies a picked or captured photo into app storage and puts it on the open page. Runs in the
+     * ViewModel, so rotating the phone meanwhile does not lose it.
+     */
+    fun importPhoto(uri: Uri) {
+        val target = _pageId.value ?: return
+        _importingPhoto.value = true
+        viewModelScope.launch {
+            val name = repo.importPhoto(uri)
+            _importingPhoto.value = false
+            when {
+                name == null -> _photoImportFailed.value = true
+                _pageId.value == target -> setPhoto(name)
+            }
+        }
+    }
+
+    fun clearPhotoImportFailed() {
+        _photoImportFailed.value = false
+    }
 
     /** Removes the drawing and notes but keeps the photo. */
     fun clearAnnotations() = edit {

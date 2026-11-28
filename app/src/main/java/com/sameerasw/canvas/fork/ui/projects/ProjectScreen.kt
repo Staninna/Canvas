@@ -63,6 +63,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,7 +89,9 @@ import com.sameerasw.canvas.fork.projects.PageEntity
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.ProjectRepository
 import com.sameerasw.canvas.utils.HapticUtil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val MAX_PICK = 30
 
@@ -123,10 +126,13 @@ fun ProjectScreen(
     var renamingPage by remember { mutableStateOf<PageEntity?>(null) }
     var pageActions by remember { mutableStateOf<PageEntity?>(null) }
 
-    val measurementsByPage = remember(pages) {
-        pages.orEmpty().map { it to repo.parse(it.contentJson).measurements }
+    // Page JSON holds every stroke point: parse it off the main thread
+    val measurementsByPage by produceState(initialValue = emptyList<Pair<PageEntity, List<Measurement>>>(), pages) {
+        val list = pages ?: return@produceState
+        value = withContext(Dispatchers.Default) { list.map { it to repo.parse(it.contentJson).measurements } }
     }
     val measurementCount = measurementsByPage.sumOf { it.second.size }
+    val measurementCounts = remember(measurementsByPage) { measurementsByPage.associate { it.first.id to it.second.size } }
     val fabExpanded by remember { derivedStateOf { gridState.firstVisibleItemIndex == 0 } }
 
     fun message(text: String) {
@@ -322,10 +328,11 @@ fun ProjectScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(measurementsByPage, key = { it.first.id }) { (page, ms) ->
+                // The grid shows at once; measurement badges fill in when parsed
+                items(list, key = { it.id }) { page ->
                     PageCard(
                         page = page,
-                        measurementCount = ms.size,
+                        measurementCount = measurementCounts[page.id] ?: 0,
                         onClick = { onOpenPage(page.id) },
                         onLongClick = {
                             HapticUtil.performToggleOn(haptics)

@@ -41,7 +41,10 @@ import kotlinx.coroutines.withContext
  */
 object ThumbnailCache {
     private const val SIDE = 640
-    private val memory = LruCache<String, ImageBitmap>(64)
+    // Sized in bytes: an eighth of the app's heap at most
+    private val memory = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
 
     private fun key(pageId: Long, updatedAt: Long, background: Color) = "$pageId:$updatedAt:${background.toArgb()}"
 

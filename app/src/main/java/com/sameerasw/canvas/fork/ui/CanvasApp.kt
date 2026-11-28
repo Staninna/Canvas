@@ -132,6 +132,16 @@ fun CanvasApp(
     val photo by editor.photo.collectAsState()
     val photoUri = remember(photo) { editor.photoUri(photo) }
     val canUndo by editor.canUndo.collectAsState()
+    val editCount by editor.editCount.collectAsState()
+    var undoSnackStep by remember { mutableStateOf<Int?>(null) }
+    // Any later edit makes an "Undo" snackbar stale: take it away
+    LaunchedEffect(editCount) {
+        val step = undoSnackStep ?: return@LaunchedEffect
+        if (editCount != step) {
+            undoSnackStep = null
+            snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel != null }?.dismiss()
+        }
+    }
     val canRedo by editor.canRedo.collectAsState()
     val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
 
@@ -187,12 +197,15 @@ fun CanvasApp(
     var fittedTo by remember { mutableStateOf<IntSize?>(null) }
     var pendingMeasurement by remember { mutableStateOf<Measurement?>(null) }
     var editingMeasurementId by remember { mutableStateOf<Long?>(null) }
-    var importingPhoto by remember { mutableStateOf(false) }
+    val importingPhoto by editor.importingPhoto.collectAsState()
+    val photoImportFailed by editor.photoImportFailed.collectAsState()
 
     BackHandler(enabled = optionsOpen) { optionsOpen = false }
     BackHandler(enabled = !optionsOpen) { onBack() }
 
     fun message(text: String, undoable: Boolean = false) {
+        val stepAtMessage = editor.editCount.value
+        undoSnackStep = if (undoable) stepAtMessage else null
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar(
@@ -200,7 +213,8 @@ fun CanvasApp(
                 actionLabel = if (undoable) context.getString(R.string.action_undo) else null,
                 duration = SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed) editor.undo()
+            // Undo only the change this message announced, not something done after it
+            if (result == SnackbarResult.ActionPerformed && editor.editCount.value == stepAtMessage) editor.undo()
         }
     }
 
@@ -227,16 +241,13 @@ fun CanvasApp(
     // Photo for this page: from the camera or the photo picker, copied into app storage
     var cameraTarget by rememberSaveable { mutableStateOf<String?>(null) }
     fun usePhoto(uri: Uri) {
-        importingPhoto = true
-        scope.launch {
-            val name = PhotoStore.importFrom(context, uri)
-            importingPhoto = false
-            if (name != null) {
-                editor.setPhoto(name)
-                currentTool = ForkTool.MEASURE
-            } else {
-                message(context.getString(R.string.msg_photo_failed))
-            }
+        editor.importPhoto(uri)
+        currentTool = ForkTool.MEASURE
+    }
+    LaunchedEffect(photoImportFailed) {
+        if (photoImportFailed) {
+            message(context.getString(R.string.msg_photo_failed))
+            editor.clearPhotoImportFailed()
         }
     }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -281,14 +292,20 @@ fun CanvasApp(
                 val bmp = withContext(Dispatchers.Default) {
                     val name = photo
                     val photoBitmap = name?.let { PhotoStore.decode(context, it) }
-                    PageRenderer.renderPage(
-                        context = context,
-                        content = content,
-                        photo = photoBitmap,
-                        photoWorldSize = photoBitmap?.let { IntSize(it.width, it.height) },
-                        maxSide = 4096,
-                        background = pageBackground
-                    )
+                    try {
+                        PageRenderer.renderPage(
+                            context = context,
+                            content = content,
+                            photo = photoBitmap,
+                            photoWorldSize = photoBitmap?.let { IntSize(it.width, it.height) },
+                            maxSide = 3072,
+                            background = pageBackground
+                        )
+                    } catch (e: OutOfMemoryError) {
+                        null
+                    } finally {
+                        photoBitmap?.recycle()
+                    }
                 }
                 val uri = bmp?.let {
                     BitmapStorageHelper.saveBitmapToCacheAndGetUri(
