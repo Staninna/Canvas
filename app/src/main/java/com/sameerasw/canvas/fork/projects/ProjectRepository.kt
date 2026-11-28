@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -124,6 +125,7 @@ class ProjectRepository private constructor(context: Context) {
                 try {
                     dao.purgeDeletedPages()
                     dao.purgeDeletedProjects()
+                    dao.purgeOrphanNotes()
                     PhotoStore.collectGarbage(app, referencedPhotos(), cutoff)
                     PhotoStore.clearCameraCache(app, olderThan = cutoff - CAMERA_CACHE_MAX_AGE_MS)
                 } catch (e: Exception) {
@@ -242,6 +244,40 @@ class ProjectRepository private constructor(context: Context) {
 
     fun restoreProject(id: Long) {
         writes.launch { dao.setProjectDeleted(id, null) }
+    }
+
+    /** The project's notebook (empty when it has none yet; an unreadable one reads as empty). */
+    fun notes(projectId: Long): Flow<ProjectNotes> = dao.observeNotes(projectId).map { parseNotes(it?.json) }
+
+    fun parseNotes(json: String?): ProjectNotes {
+        if (json.isNullOrBlank()) return ProjectNotes()
+        return try {
+            (gson.fromJson(json, ProjectNotes::class.java) ?: ProjectNotes()).sanitized()
+        } catch (e: Exception) {
+            Log.w(TAG, "Unreadable project notes", e)
+            ProjectNotes()
+        }
+    }
+
+    /** The last notebook handed to [saveNotes] per project, until its write has landed and after. */
+    private val latestNotes = java.util.concurrent.ConcurrentHashMap<Long, ProjectNotes>()
+
+    /**
+     * The notebook to edit: the latest one saved in this process (even if its write is still
+     * queued), else the stored one.
+     */
+    suspend fun notesNow(projectId: Long): ProjectNotes =
+        latestNotes[projectId] ?: withContext(Dispatchers.IO) { parseNotes(dao.getNotes(projectId)?.json) }
+
+    /** Saves the notebook (in order with other writes) and marks the project as just edited. */
+    fun saveNotes(projectId: Long, notes: ProjectNotes) {
+        latestNotes[projectId] = notes
+        val json = gson.toJson(notes)
+        writes.launch {
+            val now = System.currentTimeMillis()
+            dao.putNotes(ProjectNotesEntity(projectId, json, now))
+            dao.touchProject(projectId, now)
+        }
     }
 
     suspend fun addBlankPage(projectId: Long): Long? = detached(null) {

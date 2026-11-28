@@ -47,7 +47,7 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -133,16 +133,23 @@ fun ProjectScreen(
         // Lines (drawn with the line tool) are not measurements
         value = withContext(Dispatchers.Default) { list.map { it to repo.parse(it.contentJson).measurements.filterNot { m -> m.isLine } } }
     }
-    val measurementCount = measurementsByPage.sumOf { it.second.size }
     val measurementCounts = remember(measurementsByPage) { measurementsByPage.associate { it.first.id to it.second.size } }
     val fabExpanded by remember { derivedStateOf { gridState.firstVisibleItemIndex == 0 } }
 
-    fun message(text: String) {
+    fun message(text: String, undo: (() -> Unit)? = null) {
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(text)
+            val result = snackbar.showSnackbar(
+                message = text,
+                actionLabel = if (undo != null) context.getString(R.string.action_undo) else null,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) undo?.invoke()
         }
     }
+
+    // Open to-dos, for the Notes tab's label
+    val openTodos by remember(projectId) { repo.notes(projectId) }.collectAsState(initial = null)
 
     fun addPhotos(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -294,16 +301,32 @@ fun ProjectScreen(
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
                     )
                 )
-                PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
+                // Scrolls instead of cutting labels off on narrow screens
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = tab,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    edgePadding = 16.dp
+                ) {
                     Tab(
                         selected = tab == 0,
                         onClick = { tab = 0 },
-                        text = { Text(stringResource(R.string.tab_pages, pages?.size ?: 0)) }
+                        text = { Text(stringResource(R.string.tab_pages_plain), maxLines = 1) }
                     )
                     Tab(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        text = { Text(stringResource(R.string.tab_measurements, measurementCount)) }
+                        text = { Text(stringResource(R.string.tab_measurements_plain), maxLines = 1) }
+                    )
+                    Tab(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        text = {
+                            val open = openTodos?.openCount ?: 0
+                            Text(
+                                if (open > 0) stringResource(R.string.tab_notes_open, open) else stringResource(R.string.tab_notes),
+                                maxLines = 1
+                            )
+                        }
                     )
                 }
             }
@@ -358,6 +381,13 @@ fun ProjectScreen(
                     )
                 }
             }
+
+            tab == 2 -> NotesTab(
+                projectId = projectId,
+                projectName = name,
+                padding = padding,
+                onMessage = { text, undo -> message(text, undo) }
+            )
 
             else -> MeasurementsTab(
                 projectName = name,

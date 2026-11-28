@@ -57,7 +57,9 @@ Rules for fork work:
   (opens a blank page in a "Quick notes" project), saving the open page on pause.
 - `fork/projects/`: the document store.
   - `ProjectDatabase.kt`: entities `ProjectEntity`, `PageEntity` (content JSON + first photo's
-    file name, used for covers), DAO. Deletes are soft (`deletedAt`) for undo;
+    file name, used for covers), `ProjectNotesEntity` (a project's notebook JSON, own table since
+    version 2; `MIGRATION_1_2` only creates it), DAO. Schema changes need a version bump and a
+    `Migration` (no destructive fallback: these are the user's documents). Deletes are soft (`deletedAt`) for undo;
     `ProjectRepository.startup()` purges them.
   - `ProjectRepository.kt`: all reads/writes; writes on one background lane in an app-wide scope.
     One-time legacy migration (`projects_migrated_v1` in `canvas_fork_prefs`).
@@ -76,7 +78,7 @@ Rules for fork work:
 - `fork/BackgroundStore.kt`: legacy; only used by the one-time migration to find old backgrounds.
 - `fork/ForkSettings.kt`: settings as `StateFlow`s (incl. the measurement unit).
 - `fork/ui/projects/`: `ProjectsHomeScreen` (project grid, search, pin), `ProjectScreen` (pages
-  grid + Measurements tab, add page from camera/photos/blank, import `.canvas`), `PageThumbnail`
+  grid + Measurements tab + Notes tab, add page from camera/photos/blank, import `.canvas`), `PageThumbnail`
   (+ in-memory `ThumbnailCache`), `ProjectDialogs` (name dialog, action sheet, project tints).
 - `fork/ui/CanvasApp.kt`: the page editor; tool state, dialogs, photo replace, share, wiring to
   `EditorViewModel`.
@@ -89,6 +91,10 @@ Rules for fork work:
   labels zoom with the drawing. `PageRenderer.labelLayout` is the one layout used for drawing
   (lines first, labels on top), tapping and bounds.
 - `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
+- `fork/projects/ProjectNotes.kt`: the project notebook (`ProjectNotes`: checklist of `CheckItem`,
+  free text, `LogEntry` log) with pure edit helpers and `toText` for copy/share. Read with
+  `ProjectRepository.notesNow` (latest save in this process wins over the database), written
+  with `saveNotes`. UI: `fork/ui/projects/NotesTab.kt` (third tab of `ProjectScreen`).
 - `fork/projects/Layers.kt`: per-page layers. `PageContent.layers` (bottom first; pages from before
   layers get one `Layer.DEFAULT`, id 0), `strokeLayers` (parallel to `strokes`, so any stroke
   list change must go through `plusStroke`/`minusStrokes` or keep it aligned), `textLayers`

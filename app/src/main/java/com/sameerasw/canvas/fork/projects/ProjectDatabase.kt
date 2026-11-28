@@ -7,11 +7,14 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -56,6 +59,18 @@ data class PageEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null
+)
+
+/**
+ * A project's notebook ([ProjectNotes] as JSON). Its own table, added in version 2, so the
+ * migration only creates it and never touches projects or pages. Rows of deleted projects are
+ * removed with them at startup.
+ */
+@Entity(tableName = "project_notes")
+data class ProjectNotesEntity(
+    @PrimaryKey val projectId: Long,
+    val json: String,
+    val updatedAt: Long
 )
 
 /** A row of the projects overview. */
@@ -162,9 +177,21 @@ interface ProjectDao {
 
     @Query("SELECT contentJson FROM pages")
     suspend fun allContentJson(): List<String>
+
+    @Query("SELECT * FROM project_notes WHERE projectId = :projectId")
+    fun observeNotes(projectId: Long): Flow<ProjectNotesEntity?>
+
+    @Query("SELECT * FROM project_notes WHERE projectId = :projectId")
+    suspend fun getNotes(projectId: Long): ProjectNotesEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putNotes(notes: ProjectNotesEntity)
+
+    @Query("DELETE FROM project_notes WHERE projectId NOT IN (SELECT id FROM projects)")
+    suspend fun purgeOrphanNotes()
 }
 
-@Database(entities = [ProjectEntity::class, PageEntity::class], version = 1, exportSchema = false)
+@Database(entities = [ProjectEntity::class, PageEntity::class, ProjectNotesEntity::class], version = 2, exportSchema = false)
 abstract class ProjectDatabase : RoomDatabase() {
     abstract fun dao(): ProjectDao
 
@@ -172,12 +199,22 @@ abstract class ProjectDatabase : RoomDatabase() {
         @Volatile
         private var instance: ProjectDatabase? = null
 
+        /** Version 2 adds project notebooks; nothing else changes. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `project_notes` (`projectId` INTEGER NOT NULL, " +
+                        "`json` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`projectId`))"
+                )
+            }
+        }
+
         fun get(context: Context): ProjectDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ProjectDatabase::class.java,
                 "canvas-fork-projects.db"
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
 }
