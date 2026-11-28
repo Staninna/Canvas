@@ -327,7 +327,7 @@ fun ProjectScreen(
                 onGallery = { pickPhotos.safeLaunch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) {
                     message(context.getString(R.string.msg_no_app))
                 } },
-                onBlank = { scope.launch { onOpenPage(repo.addBlankPage(projectId)) } }
+                onBlank = { scope.launch { repo.addBlankPage(projectId)?.let(onOpenPage) ?: message(context.getString(R.string.msg_something_failed)) } }
             )
 
             tab == 0 -> LazyVerticalGrid(
@@ -397,7 +397,7 @@ fun ProjectScreen(
                     R.drawable.fork_blank_page_24,
                     R.string.action_blank_page,
                     description = stringResource(R.string.add_page_blank_desc)
-                ) { scope.launch { onOpenPage(repo.addBlankPage(projectId)) } }
+                ) { scope.launch { repo.addBlankPage(projectId)?.let(onOpenPage) ?: message(context.getString(R.string.msg_something_failed)) } }
             ),
             onDismiss = { showAdd = false }
         )

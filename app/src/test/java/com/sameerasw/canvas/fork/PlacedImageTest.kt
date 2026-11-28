@@ -82,4 +82,13 @@ class PlacedImageTest {
         val old = gson.fromJson("""{"strokes":[],"texts":[],"measurements":[]}""", PageContent::class.java).sanitized()
         assertTrue(old.images.isEmpty())
     }
+
+    @Test
+    fun nullPointsInSavedJsonAreDroppedNotCrashing() {
+        val gson = GsonProvider.create()
+        val json = """{"strokes":[{"points":[{"x":1,"y":2},null],"width":3},{"points":[{"x":1,"y":2},{"x":3,"y":4}],"width":3,"stylusPoints":[null]}]}"""
+        val content = gson.fromJson(json, PageContent::class.java).sanitized()
+        assertEquals(1, content.strokes.size)
+        assertEquals(null, content.strokes.single().stylusPoints)
+    }
 }

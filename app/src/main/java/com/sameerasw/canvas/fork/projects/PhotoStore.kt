@@ -141,14 +141,25 @@ object PhotoStore {
         return if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
     }
 
-    /** Decodes a stored photo at roughly [maxSide] pixels (full size when 0). */
+    /**
+     * How large to decode each photo when [count] photos are shown at once, so they fit in memory
+     * together (0 = full size). Stored photos are at most [MAX_SIDE] pixels.
+     */
+    fun budgetSide(count: Int): Int = when {
+        count <= 1 -> 0
+        count <= 3 -> 1280
+        count <= 10 -> 800
+        else -> 512
+    }
+
+    /** Decodes a stored photo at no more than about [maxSide] pixels on its long side (full size when 0). */
     fun decode(context: Context, name: String, maxSide: Int = 0): Bitmap? = try {
         val f = file(context, name)
         if (!f.exists()) null else {
             var sample = 1
             if (maxSide > 0) {
                 val (w, h) = size(context, name) ?: (0 to 0)
-                while (max(w, h) / (sample * 2) >= maxSide) sample *= 2
+                while (max(w, h) / sample > maxSide) sample *= 2
             }
             BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
         }

@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.model.DrawStroke
+import com.sameerasw.canvas.model.PenStyle
 import kotlin.math.hypot
 
 /**
@@ -24,7 +25,24 @@ data class PageContent(
     /** Gson can leave non-null Kotlin lists null when the JSON says null; never pass that on. */
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
     fun sanitized(): PageContent = PageContent(
-        strokes = (strokes ?: emptyList()).filter { it != null && it.points != null && it.points.none { p -> p == null } },
+        // Points are checked as plain objects: a null Offset would throw when unboxed
+        strokes = (strokes ?: emptyList()).filter { it != null && it.points != null && (it.points as List<Any?>).none { p -> p == null } }
+            .map { st ->
+                // Rebuilt rather than copied: Gson can leave non-null fields (style) null, and
+                // copy() would throw on them
+                val stylus = st.stylusPoints as List<Any?>?
+                DrawStroke(
+                    points = st.points,
+                    color = st.color,
+                    width = st.width,
+                    style = (st.style as PenStyle?) ?: PenStyle.NORMAL,
+                    isArrow = st.isArrow,
+                    shapeType = st.shapeType,
+                    isFilled = st.isFilled,
+                    stylusPoints = if (stylus != null && stylus.any { it == null }) null else st.stylusPoints,
+                    isFromStylus = st.isFromStylus
+                )
+            },
         texts = (texts ?: emptyList()).filter { it != null && it.text != null },
         measurements = (measurements ?: emptyList()).filter { it != null }.map { it.sanitized() },
         images = (images ?: emptyList()).filter { it != null && !it.file.isNullOrEmpty() && it.w > 0f && it.h > 0f }

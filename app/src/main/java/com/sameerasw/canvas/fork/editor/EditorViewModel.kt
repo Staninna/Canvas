@@ -88,6 +88,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var loading: Job? = null
     private var pendingPage: Long? = null
 
+    /** False when the page's stored content could not be read: then it is never saved over. */
+    private var readable = true
+
+    /** An old-style photo of this page that could not be placed; saves keep pointing at it. */
+    private var keepPhoto: String? = null
+
+    private val _unreadable = MutableStateFlow(false)
+    /** True while the open page could not be read (the screen says that changes are not saved). */
+    val unreadable = _unreadable.asStateFlow()
+
     /** Loads [pageId] (saving the page that was open first). Does nothing if it is already open. */
     fun open(pageId: Long) {
         if (pendingPage == pageId) return
@@ -106,7 +116,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 pendingPage = null
                 return@launch
             }
-            val content = repo.loadContent(page)
+            val loaded = repo.loadForEditing(page)
+            val content = loaded.content
+            readable = loaded.readable
+            keepPhoto = loaded.keepPhoto
+            _unreadable.value = !loaded.readable
             undoStack.clear()
             redoStack.clear()
             _canUndo.value = false
@@ -134,7 +148,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val id = _pageId.value ?: return
         if (!dirty) return
         dirty = false
-        repo.savePage(id, projectId, currentContent())
+        // Never overwrite a page whose stored content could not be read
+        if (!readable) return
+        repo.savePage(id, projectId, currentContent(), keepPhoto)
     }
 
     private fun changed() {
@@ -159,6 +175,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Records the current state for undo, then applies [change] and schedules a save. */
     private inline fun edit(change: () -> Unit) {
         if (_pageId.value == null) return
+        finishTransform()
         undoStack.addLast(snapshot())
         if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         redoStack.clear()
@@ -247,6 +264,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun beginImageTransform(id: Long): Boolean {
         if (_pageId.value == null) return false
+        finishTransform()
         val img = _images.value.firstOrNull { it.id == id } ?: return false
         undoStack.addLast(snapshot())
         if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
@@ -275,7 +293,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _images.value = base.images.map { if (it.id == start.id) moved else it }
     }
 
-    fun endImageTransform() {
+    fun endImageTransform() = finishTransform()
+
+    /**
+     * Ends a photo drag. Any other change (a photo import finishing, undo, an edit) ends it
+     * first, so the drag can never overwrite that change with its starting state.
+     */
+    private fun finishTransform() {
         if (transform == null) return
         transform = null
         changed()
@@ -305,6 +329,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undo() {
+        finishTransform()
         val prev = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(snapshot())
         restore(prev)
@@ -314,6 +339,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun redo() {
+        finishTransform()
         val next = redoStack.removeLastOrNull() ?: return
         undoStack.addLast(snapshot())
         restore(next)

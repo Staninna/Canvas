@@ -155,6 +155,8 @@
     <string name="msg_some_photos_failed">Some photos couldn’t be added</string>
     <string name="msg_no_camera">No camera app available</string>
     <string name="msg_no_app">No app on this phone can do that</string>
+    <string name="msg_something_failed">That didn’t work. Your work is safe; try again.</string>
+    <string name="msg_page_unreadable">This page couldn’t be read, so changes to it won’t be saved. The original stays as it was.</string>
 
     <!-- Measure tool (fork) -->
     <string name="tool_measure">Measure</string>

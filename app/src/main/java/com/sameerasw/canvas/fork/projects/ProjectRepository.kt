@@ -12,6 +12,7 @@ import com.sameerasw.canvas.data.CanvasRepository
 import com.sameerasw.canvas.fork.BackgroundStore
 import com.sameerasw.canvas.util.CanvasSharingHelper
 import com.sameerasw.canvas.util.GsonProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,13 +41,26 @@ class ProjectRepository private constructor(context: Context) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val writeLane = Dispatchers.IO.limitedParallelism(1)
-    private val writes = CoroutineScope(SupervisorJob() + writeLane)
+    // A failed write (e.g. a full disk) is logged instead of taking the app down
+    private val logErrors = CoroutineExceptionHandler { _, e -> Log.e(TAG, "Background write failed", e) }
+    private val writes = CoroutineScope(SupervisorJob() + writeLane + logErrors)
 
     /** For work that must finish even if the screen that started it goes away (imports, startup). */
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + logErrors)
 
     /** Runs [block] in the app-wide scope: cancelling the caller does not cancel the work. */
-    private suspend fun <T> detached(block: suspend () -> T): T = appScope.async { block() }.await()
+    /**
+     * Runs [block] in the app-wide scope: cancelling the caller does not cancel the work. A
+     * failure (database or storage error) is logged and gives [fallback] instead of crashing.
+     */
+    private suspend fun <T> detached(fallback: T, block: suspend () -> T): T = try {
+        appScope.async { block() }.await()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "Background work failed", e)
+        fallback
+    }
 
     private val _ready = MutableStateFlow(false)
     /** True once the one-time migration and cleanup at startup are done. */
@@ -62,14 +76,33 @@ class ProjectRepository private constructor(context: Context) {
 
     suspend fun pagesNow(projectId: Long): List<PageEntity> = dao.getPages(projectId)
 
-    fun parse(json: String?): PageContent {
+    /** Page content from JSON; an unreadable page reads as empty (for previews and lists). */
+    fun parse(json: String?): PageContent = parseOrNull(json) ?: PageContent()
+
+    /** Page content from JSON, or null when it cannot be read. */
+    fun parseOrNull(json: String?): PageContent? {
         if (json.isNullOrBlank()) return PageContent()
         return try {
             (gson.fromJson(json, PageContent::class.java) ?: PageContent()).sanitized()
         } catch (e: Exception) {
             Log.w(TAG, "Unreadable page content", e)
-            PageContent()
+            null
         }
+    }
+
+    /**
+     * A page loaded for editing. [readable] is false when its content could not be read: the
+     * editor then never saves over it. [keepPhoto] is an old-style photo that could not be
+     * placed (file unreadable right now); saving keeps pointing at it instead of dropping it.
+     */
+    class EditorPage(val content: PageContent, val readable: Boolean, val keepPhoto: String?)
+
+    suspend fun loadForEditing(page: PageEntity): EditorPage = withContext(Dispatchers.IO) {
+        val parsed = parseOrNull(page.contentJson)
+            ?: return@withContext EditorPage(PageContent(), readable = false, keepPhoto = page.photoFile)
+        val content = withLegacyPhoto(parsed, page.photoFile)
+        val keep = if (content.images.isEmpty()) page.photoFile else null
+        EditorPage(content, readable = true, keepPhoto = keep)
     }
 
     fun serialize(content: PageContent): String = gson.toJson(content)
@@ -157,11 +190,13 @@ class ProjectRepository private constructor(context: Context) {
      * at its pixel size, where it was always drawn.
      */
     suspend fun loadContent(page: PageEntity): PageContent = withContext(Dispatchers.IO) {
-        val content = parse(page.contentJson)
-        val legacy = page.photoFile
-        if (content.images.isNotEmpty() || legacy.isNullOrEmpty()) return@withContext content
-        val size = PhotoStore.size(app, legacy) ?: return@withContext content
-        content.copy(images = listOf(PlacedImage(1L, legacy, 0f, 0f, size.first.toFloat(), size.second.toFloat())))
+        withLegacyPhoto(parse(page.contentJson), page.photoFile)
+    }
+
+    private fun withLegacyPhoto(content: PageContent, legacy: String?): PageContent {
+        if (content.images.isNotEmpty() || legacy.isNullOrEmpty()) return content
+        val size = PhotoStore.size(app, legacy) ?: return content
+        return content.copy(images = listOf(PlacedImage(1L, legacy, 0f, 0f, size.first.toFloat(), size.second.toFloat())))
     }
 
     private suspend fun insertPage(projectId: Long, content: PageContent, photo: String?, title: String? = null): Long {
@@ -187,7 +222,7 @@ class ProjectRepository private constructor(context: Context) {
         return id
     }
 
-    suspend fun createProject(name: String): Long = detached {
+    suspend fun createProject(name: String): Long? = detached(null) {
         withContext(writeLane) { insertProject(name.trim().ifEmpty { app.getString(R.string.project_untitled) }) }
     }
 
@@ -209,12 +244,12 @@ class ProjectRepository private constructor(context: Context) {
         writes.launch { dao.setProjectDeleted(id, null) }
     }
 
-    suspend fun addBlankPage(projectId: Long): Long = detached {
+    suspend fun addBlankPage(projectId: Long): Long? = detached(null) {
         withContext(writeLane) { insertPage(projectId, PageContent(), null) }
     }
 
     /** Imports each picked or captured image as a new page; returns the new page ids in order. */
-    suspend fun addPhotoPages(projectId: Long, uris: List<Uri>): List<Long> = detached {
+    suspend fun addPhotoPages(projectId: Long, uris: List<Uri>): List<Long> = detached(emptyList()) {
         uris.mapNotNull { uri ->
             val name = PhotoStore.importFrom(app, uri) ?: return@mapNotNull null
             PhotoStore.deleteCameraCapture(app, uri)
@@ -223,7 +258,7 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** Imports the images into one new page, side by side; returns its id, or null if none could be read. */
-    suspend fun addPhotosAsOnePage(projectId: Long, uris: List<Uri>): Long? = detached {
+    suspend fun addPhotosAsOnePage(projectId: Long, uris: List<Uri>): Long? = detached(null) {
         var content = PageContent()
         var id = 1L
         uris.forEach { uri ->
@@ -239,12 +274,12 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** Copies a picked or captured image into app storage (also when the caller goes away). */
-    suspend fun importPhoto(uri: Uri): String? = detached {
+    suspend fun importPhoto(uri: Uri): String? = detached(null) {
         PhotoStore.importFrom(app, uri)?.also { PhotoStore.deleteCameraCapture(app, uri) }
     }
 
     /** Imports a `.canvas` file (upstream's export format) as a new page. */
-    suspend fun importCanvasFile(projectId: Long, uri: Uri): Long? = detached { importCanvasFileNow(projectId, uri) }
+    suspend fun importCanvasFile(projectId: Long, uri: Uri): Long? = detached(null) { importCanvasFileNow(projectId, uri) }
 
     private suspend fun importCanvasFileNow(projectId: Long, uri: Uri): Long? {
         val model = CanvasSharingHelper.importCanvas(app, uri) ?: return null
@@ -261,7 +296,7 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** A blank page in the "Quick notes" project, for the system's "new note" shortcut. */
-    suspend fun newQuickNote(): Pair<Long, Long> = detached { newQuickNoteNow() }
+    suspend fun newQuickNote(): Pair<Long, Long>? = detached(null) { newQuickNoteNow() }
 
     private suspend fun newQuickNoteNow(): Pair<Long, Long> = withContext(writeLane) {
         val name = app.getString(R.string.project_quick_notes)
@@ -304,9 +339,9 @@ class ProjectRepository private constructor(context: Context) {
     }
 
     /** Saves a page in the background; also marks its project as just edited. */
-    fun savePage(pageId: Long, projectId: Long, content: PageContent) {
+    fun savePage(pageId: Long, projectId: Long, content: PageContent, keepPhoto: String? = null) {
         val json = serialize(content)
-        val photoFile = content.coverPhoto
+        val photoFile = content.coverPhoto ?: keepPhoto
         writes.launch {
             val now = System.currentTimeMillis()
             dao.updatePageContent(pageId, json, photoFile, now)

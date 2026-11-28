@@ -261,6 +261,10 @@ fun CanvasApp(
         editor.importPhotos(uris)
         currentTool = ForkTool.MEASURE
     }
+    val unreadable by editor.unreadable.collectAsState()
+    LaunchedEffect(unreadable) {
+        if (unreadable) message(context.getString(R.string.msg_page_unreadable))
+    }
     LaunchedEffect(photoImportFailed) {
         if (photoImportFailed) {
             message(context.getString(R.string.msg_photo_failed))
@@ -314,16 +318,21 @@ fun CanvasApp(
             try {
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val bmp = withContext(Dispatchers.Default) {
-                    val files = content.images.map { it.file }.distinct()
-                    val decodeSide = if (files.size <= 1) 0 else 2048
+                    // Decode each photo only as large as it ends up in the shared image
+                    val bounds = PageRenderer.contentBounds(context, content)
+                    val renderScale = if (bounds == null) 1f
+                    else minOf(1f, SHARE_MAX_SIDE / maxOf(bounds.width, bounds.height, 1f))
                     val bitmaps = HashMap<String, Bitmap>()
                     try {
-                        files.forEach { f -> PhotoStore.decode(context, f, decodeSide)?.let { bitmaps[f] = it } }
+                        content.images.groupBy { it.file }.forEach { (f, placed) ->
+                            val side = (placed.maxOf { maxOf(it.w, it.h) } * renderScale).toInt().coerceAtLeast(64)
+                            PhotoStore.decode(context, f, side)?.let { bitmaps[f] = it }
+                        }
                         PageRenderer.renderPage(
                             context = context,
                             content = content,
                             bitmaps = bitmaps,
-                            maxSide = 3072,
+                            maxSide = SHARE_MAX_SIDE.toInt(),
                             background = pageBackground
                         )
                     } catch (e: OutOfMemoryError) {
@@ -792,3 +801,4 @@ fun CanvasApp(
 private fun Color.toArgbInt(): Int = toArgb()
 
 private const val MAX_PICK = 30
+private const val SHARE_MAX_SIDE = 3072f

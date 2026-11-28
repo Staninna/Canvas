@@ -201,21 +201,23 @@ fun CanvasSurface(
     var erasedTextIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var erasedMeasurementIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    // The page's photos, decoded once each; with several photos they are decoded smaller
+    // The page's photos, decoded once each at a size that lets all of them fit in memory
+    // together; when photos are added, the ones already shown are decoded again smaller.
     val bitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val decodedAt = remember { HashMap<String, Int>() }
     val files = remember(images) { images.map { it.file }.distinct() }
     LaunchedEffect(files) {
-        bitmaps.keys.filter { it !in files }.forEach { bitmaps.remove(it) }
-        val maxSide = when {
-            files.size <= 1 -> 0
-            files.size <= 3 -> 2048
-            else -> 1600
-        }
+        bitmaps.keys.filter { it !in files }.forEach { bitmaps.remove(it); decodedAt.remove(it) }
+        val maxSide = PhotoStore.budgetSide(files.size)
         for (f in files) {
-            if (f in bitmaps) continue
+            if (f in bitmaps && decodedAt[f] == maxSide) continue
             val bmp = withContext(Dispatchers.IO) { PhotoStore.decode(context, f, maxSide) }
-            if (bmp != null) bitmaps[f] = bmp.asImageBitmap()
-            else android.util.Log.w("CanvasSurface", "Photo missing or too large: $f")
+            if (bmp != null) {
+                bitmaps[f] = bmp.asImageBitmap()
+                decodedAt[f] = maxSide
+            } else {
+                android.util.Log.w("CanvasSurface", "Photo missing or too large: $f")
+            }
         }
     }
 

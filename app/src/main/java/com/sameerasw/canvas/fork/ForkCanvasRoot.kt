@@ -121,7 +121,7 @@ fun ForkCanvasRoot(
         if (!ready || handledNoteIntent) return@LaunchedEffect
         handledNoteIntent = true
         if ((context as? Activity)?.intent?.action == Intent.ACTION_CREATE_NOTE) {
-            val (projectId, pageId) = repo.newQuickNote()
+            val (projectId, pageId) = repo.newQuickNote() ?: return@LaunchedEffect
             stack = listOf(Screen.Home, Screen.Project(projectId), Screen.Page(projectId, pageId))
         }
     }
@@ -155,7 +155,11 @@ fun ForkCanvasRoot(
                         snackbar = snackbar,
                         onOpen = { push(Screen.Project(it)) },
                         onCreate = { name ->
-                            scope.launch { push(Screen.Project(repo.createProject(name))) }
+                            scope.launch {
+                                val id = repo.createProject(name)
+                                if (id != null) push(Screen.Project(id))
+                                else snackbar.showSnackbar(context.getString(R.string.msg_something_failed))
+                            }
                         },
                         onRename = { id, name -> repo.renameProject(id, name) },
                         onSetPinned = { id, pinned -> repo.setPinned(id, pinned) },
