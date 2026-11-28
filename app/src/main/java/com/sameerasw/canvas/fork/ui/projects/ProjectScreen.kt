@@ -130,7 +130,8 @@ fun ProjectScreen(
     // Page JSON holds every stroke point: parse it off the main thread
     val measurementsByPage by produceState(initialValue = emptyList<Pair<PageEntity, List<Measurement>>>(), pages) {
         val list = pages ?: return@produceState
-        value = withContext(Dispatchers.Default) { list.map { it to repo.parse(it.contentJson).measurements } }
+        // Lines (drawn with the line tool) are not measurements
+        value = withContext(Dispatchers.Default) { list.map { it to repo.parse(it.contentJson).measurements.filterNot { m -> m.isLine } } }
     }
     val measurementCount = measurementsByPage.sumOf { it.second.size }
     val measurementCounts = remember(measurementsByPage) { measurementsByPage.associate { it.first.id to it.second.size } }

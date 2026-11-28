@@ -82,16 +82,22 @@ Rules for fork work:
   `EditorViewModel`.
 - `fork/ui/PageRenderer.kt`: draws a page (photos, strokes, text, measurements) for the canvas,
   thumbnails and the shared image; `renderPage` makes a cropped bitmap.
-- `fork/ui/MeasureLabel.kt`: where a measurement's label goes (on the line, or beside it when the
-  line is too short to show past it; upright on screen even on a turned canvas); used for
-  drawing, tapping and bounds.
+- `fork/ui/MeasureLabel.kt`: where a measurement's/line's label goes: `candidates` (along the
+  line, then beside it on either side; upright on screen even on a turned canvas) and `layout`
+  (each label takes its first spot that overlaps no other label and no line end). Label size is
+  one per page (`PageRenderer.pageLabelSize`, a share of the photos' size), in page units, so
+  labels zoom with the drawing. `PageRenderer.labelLayout` is the one layout used for drawing
+  (lines first, labels on top), tapping and bounds.
 - `fork/ui/SafeLaunch.kt`: start pickers/camera without crashing when no app handles them.
 - `fork/projects/Items.kt`: `ItemRef`, `Similarity` (move/scale/turn), `transformItem` (a level
   rectangle/triangle that gets turned becomes a `RotatedShape`), `removeItem`, `duplicateItem`,
   `recolorItem`. `PageRenderer.hitItem`/`outlineOf` find and frame items.
 - `fork/ui/chrome/SelectionBar.kt`: the actions bar for the selected item (edit, colour,
   duplicate, delete, done).
-- `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's `ToolType` + `MEASURE`).
+- `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's tools, ARROW replaced by `LINE`, +
+  `MEASURE`). Lines are `Measurement`s with `kind = "line"` (optional label, optional arrowhead,
+  no value, never listed as measurements); the line and measure tools share grabbing, end dots
+  and end snapping (`snapTarget`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
   tool, two fingers pinch-zoom/pan, two/three-finger taps undo/redo, palm ignored while a stylus
   draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one,

@@ -96,6 +96,7 @@ fun ToolOptionsPanel(
     penStyle: PenStyle,
     penWidth: Float,
     arrowWidth: Float,
+    lineArrow: Boolean,
     shapeType: ShapeType,
     shapeWidth: Float,
     shapeFilled: Boolean,
@@ -106,6 +107,7 @@ fun ToolOptionsPanel(
     onPenStyleChange: (PenStyle) -> Unit,
     onPenWidthChange: (Float) -> Unit,
     onArrowWidthChange: (Float) -> Unit,
+    onLineArrowChange: (Boolean) -> Unit,
     onShapeTypeChange: (ShapeType) -> Unit,
     onShapeWidthChange: (Float) -> Unit,
     onShapeFilledChange: (Boolean) -> Unit,
@@ -158,9 +160,18 @@ fun ToolOptionsPanel(
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ForkTool.ARROW -> {
+                    ForkTool.LINE -> {
+                        SegmentedPicker(
+                            options = listOf(false, true),
+                            selected = lineArrow,
+                            onSelect = onLineArrowChange,
+                            icon = { if (it) R.drawable.round_arrow_upward_24 else R.drawable.rounded_line_24 },
+                            label = { stringResource(if (it) R.string.line_style_arrow else R.string.line_style_line) },
+                            showLabels = true
+                        )
                         SizeRow(arrowWidth, PEN_MIN..PEN_MAX, onArrowWidthChange) { StrokePreview(color, arrowWidth) }
                         PaletteGrid(color, onColorChange)
+                        Hint(R.string.hint_line)
                     }
 
                     ForkTool.SHAPE -> {

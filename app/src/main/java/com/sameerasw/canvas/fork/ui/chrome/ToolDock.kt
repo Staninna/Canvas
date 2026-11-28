@@ -51,7 +51,7 @@ import com.sameerasw.canvas.fork.ui.ForkTool
 val DockTools = listOf(
     ForkTool.HAND,
     ForkTool.PEN,
-    ForkTool.ARROW,
+    ForkTool.LINE,
     ForkTool.SHAPE,
     ForkTool.TEXT,
     ForkTool.MEASURE,
@@ -62,7 +62,7 @@ val DockTools = listOf(
 fun toolIcon(tool: ForkTool): Int = when (tool) {
     ForkTool.HAND -> R.drawable.rounded_back_hand_24
     ForkTool.PEN -> R.drawable.rounded_stylus_fountain_pen_24
-    ForkTool.ARROW -> R.drawable.round_arrow_upward_24
+    ForkTool.LINE -> R.drawable.rounded_line_24
     ForkTool.SHAPE -> R.drawable.shape_line_24px
     ForkTool.TEXT -> R.drawable.rounded_text_fields_24
     ForkTool.MEASURE -> R.drawable.fork_straighten_24
@@ -73,7 +73,7 @@ fun toolIcon(tool: ForkTool): Int = when (tool) {
 fun toolLabel(tool: ForkTool): Int = when (tool) {
     ForkTool.HAND -> R.string.tool_hand
     ForkTool.PEN -> R.string.tool_pen
-    ForkTool.ARROW -> R.string.tool_arrow
+    ForkTool.LINE -> R.string.tool_line
     ForkTool.SHAPE -> R.string.tool_shape
     ForkTool.TEXT -> R.string.tool_text
     ForkTool.MEASURE -> R.string.tool_measure

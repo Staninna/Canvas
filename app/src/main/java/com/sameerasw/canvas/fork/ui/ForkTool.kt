@@ -8,5 +8,5 @@ import androidx.annotation.Keep
  */
 @Keep
 enum class ForkTool {
-    HAND, PEN, ARROW, SHAPE, TEXT, MEASURE, ERASER
+    HAND, PEN, LINE, SHAPE, TEXT, MEASURE, ERASER
 }

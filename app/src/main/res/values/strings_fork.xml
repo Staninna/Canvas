@@ -165,6 +165,13 @@
 
     <!-- Measure tool (fork) -->
     <string name="tool_measure">Measure</string>
+    <string name="tool_line">Line</string>
+    <string name="line_style_line">Line</string>
+    <string name="line_style_arrow">Arrow</string>
+    <string name="hint_line">Drag to draw a line; ends snap onto other lines. Tap a line to give it a name; drag its end dots to move them.</string>
+    <string name="line_label_title">Name this line</string>
+    <string name="line_label_name">Name</string>
+    <string name="line_label_hint">e.g. Choice 1, Fold line</string>
     <string name="hint_measure">Drag along an edge to measure it, then type the length. Tap a measurement to change it; drag its end dots or its line to move it.</string>
     <string name="msg_measure_hint">Drag along an edge to add a measurement</string>
     <string name="measure_dialog_add_title">Add measurement</string>

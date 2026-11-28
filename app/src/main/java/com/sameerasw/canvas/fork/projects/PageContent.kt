@@ -245,8 +245,13 @@ data class Measurement(
     val unit: String = MeasureUnit.CM.key,
     val argb: Int = 0xFF000000.toInt(),
     val width: Float = 3f,
-    val labelSize: Float = 36f
+    val labelSize: Float = 36f,
+    /** [KIND_MEASURE] (a dimension with a value) or [KIND_LINE] (a plain line, label optional). */
+    val kind: String = KIND_MEASURE,
+    /** For a line: an arrowhead at its end. */
+    val arrow: Boolean = false
 ) {
+    val isLine: Boolean get() = kind == KIND_LINE
     val start: Offset get() = Offset(x1, y1)
     val end: Offset get() = Offset(x2, y2)
     val color: Color get() = Color(argb)
@@ -255,10 +260,14 @@ data class Measurement(
     fun sanitized(): Measurement = copy(
         label = label ?: "",
         value = value ?: "",
-        unit = unit ?: MeasureUnit.CM.key
+        unit = unit ?: MeasureUnit.CM.key,
+        kind = if (kind == KIND_LINE) KIND_LINE else KIND_MEASURE
     )
 
     companion object {
+        const val KIND_MEASURE = "measure"
+        const val KIND_LINE = "line"
+
         fun of(
             id: Long,
             start: Offset,
@@ -268,8 +277,10 @@ data class Measurement(
             unit: String = MeasureUnit.CM.key,
             color: Color = Color.Black,
             width: Float = 3f,
-            labelSize: Float = 36f
-        ) = Measurement(id, start.x, start.y, end.x, end.y, label, value, unit, color.toArgb(), width, labelSize)
+            labelSize: Float = 36f,
+            kind: String = KIND_MEASURE,
+            arrow: Boolean = false
+        ) = Measurement(id, start.x, start.y, end.x, end.y, label, value, unit, color.toArgb(), width, labelSize, kind, arrow)
     }
 
     val measureUnit: MeasureUnit get() = MeasureUnit.fromKey(unit)
@@ -283,6 +294,7 @@ data class Measurement(
     /** What the label on the page reads: "Waist · 72 cm", "72 cm", or "Waist". */
     val displayText: String
         get() {
+            if (isLine) return label.trim()
             val v = valueText
             val l = label.trim()
             return when {
@@ -339,7 +351,7 @@ object MeasureFormat {
     fun estimate(pixelLength: Float, unit: MeasureUnit, existing: List<Measurement>): Double? {
         if (pixelLength <= 0f) return null
         val ref = existing.lastOrNull {
-            it.measureUnit == unit && it.pixelLength > 1f && (parse(it.value) ?: 0.0) > 0.0
+            !it.isLine && it.measureUnit == unit && it.pixelLength > 1f && (parse(it.value) ?: 0.0) > 0.0
         } ?: return null
         val perPixel = parse(ref.value)!! / ref.pixelLength
         return pixelLength * perPixel
@@ -360,9 +372,13 @@ fun PageContent.toUpstreamModel(photoUri: String?): com.sameerasw.canvas.CanvasM
             width = m.width,
             shapeType = com.sameerasw.canvas.model.ShapeType.LINE
         )
-        extraStrokes += line(m.start, m.end)
+        if (m.isLine && m.arrow) {
+            extraStrokes += DrawStroke(points = listOf(m.start, m.end), color = m.color, width = m.width, isArrow = true)
+        } else {
+            extraStrokes += line(m.start, m.end)
+        }
         val len = m.pixelLength
-        if (len > 0f) {
+        if (len > 0f && !m.isLine) {
             val half = maxOf(m.width * 3f, m.labelSize * 0.35f)
             val nx = -(m.end.y - m.start.y) / len * half
             val ny = (m.end.x - m.start.x) / len * half

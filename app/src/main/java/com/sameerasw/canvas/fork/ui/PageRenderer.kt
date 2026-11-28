@@ -83,7 +83,8 @@ object PageRenderer {
         textDragDelta: Offset = Offset.Zero,
         shapes: List<RotatedShape> = emptyList(),
         hiddenShapeIds: Set<Long> = emptySet(),
-        viewRotation: Float = 0f
+        viewRotation: Float = 0f,
+        labelLayout: Map<Long, MeasureLabel.Placement>? = null
     ) {
         fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
 
@@ -121,10 +122,12 @@ object PageRenderer {
             drawStringWithFont(context, t.text, pos.x, pos.y, t.size * scale, t.color.toArgb())
         }
 
-        measurements.forEach { m ->
-            if (m.id in hiddenMeasurementIds) return@forEach
-            drawMeasurement(context, m, screen(m.start), screen(m.end), scale, viewRotation)
-        }
+        val shown = measurements.filter { it.id !in hiddenMeasurementIds }
+        val labelSize = pageLabelSize(images)
+        val layout = labelLayout ?: labelLayout(context, shown, labelSize, viewRotation)
+        // Lines first, then every label on top, so no line ever crosses a label
+        shown.forEach { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale, labelSize, null, ::screen) }
+        shown.forEach { m -> layout[m.id]?.let { drawMeasurementLabel(context, m, scale, labelSize, it, ::screen) } }
     }
 
     fun DrawScope.drawStroke(stroke: DrawStroke, scale: Float, screen: (Offset) -> Offset) {
@@ -187,35 +190,56 @@ object PageRenderer {
             this.color = (if (color.luminance() > 0.5f) Color.Black else Color.White).toArgb()
         }
 
+    private const val DEFAULT_LABEL_SIZE = 40f
+
     /**
-     * Where the label of [m] goes when its line runs from [a] to [b] at [scale] (screen or world
-     * units; pass scale 1 and the world points for world units). Null when it has no text.
+     * The text size of every label on a page, in page units: a fixed share of its photos' size
+     * (or a default on a blank page). Labels are part of the drawing, so they grow and shrink
+     * with zoom, and they all match whatever zoom they were made at.
      */
-    fun labelPlacement(
-        context: Context,
-        m: Measurement,
-        a: Offset,
-        b: Offset,
-        scale: Float,
-        viewRotation: Float = 0f
-    ): MeasureLabel.Placement? {
+    fun pageLabelSize(images: List<PlacedImage>): Float {
+        if (images.isEmpty()) return DEFAULT_LABEL_SIZE
+        val sizes = images.map { kotlin.math.sqrt(it.w * it.h) }.sorted()
+        return (sizes[sizes.size / 2] * 0.03f).coerceAtLeast(8f)
+    }
+
+    /** Size of the label pill for [m] at [textSize], or null when it has no text. */
+    private fun labelBox(context: Context, m: Measurement, textSize: Float): Pair<Float, Float>? {
         val text = m.displayText
-        if (text.isEmpty()) return null
-        val textSize = m.labelSize * scale
-        if (textSize <= 0f) return null
+        if (text.isEmpty() || textSize <= 0f) return null
         val paint = labelPaint(context, textSize, m.color)
         val fm = paint.fontMetrics
-        val w = paint.measureText(text) + textSize * 1.1f
-        val h = (fm.descent - fm.ascent) + textSize * 0.56f
-        val lineWidth = (m.width * scale).coerceAtLeast(1f)
-        return MeasureLabel.place(a, b, w, h, lineWidth, MeasureLabel.tickHalf(lineWidth, m.labelSize * scale), viewRotation)
+        return (paint.measureText(text) + textSize * 1.1f) to ((fm.descent - fm.ascent) + textSize * 0.56f)
+    }
+
+    private fun tickOf(m: Measurement, labelSize: Float): Float =
+        if (m.isLine) 0f else MeasureLabel.tickHalf(m.width, labelSize)
+
+    /** Every spot the label of [m] could take, best first (page units). */
+    fun labelCandidates(context: Context, m: Measurement, labelSize: Float, viewRotation: Float = 0f): List<MeasureLabel.Placement> {
+        val (w, h) = labelBox(context, m, labelSize) ?: return emptyList()
+        return MeasureLabel.candidates(m.start, m.end, w, h, m.width.coerceAtLeast(1f), tickOf(m, labelSize), viewRotation)
     }
 
     /**
-     * A dimension line: the line, a tick across each end, and the noted value in a pill, turned
-     * along the line but never upside down. The pill sits on the middle of the line when the line
-     * is long enough, and beside it otherwise, so the line and its ends always stay visible.
-     * [a] and [b] are screen positions.
+     * Where every label on the page goes (page units): each takes the first spot that overlaps
+     * no other label and no line end, so crossing and touching lines keep readable labels.
+     */
+    fun labelLayout(
+        context: Context,
+        measurements: List<Measurement>,
+        labelSize: Float,
+        viewRotation: Float = 0f
+    ): Map<Long, MeasureLabel.Placement> {
+        val inputs = measurements.map { it.id to labelCandidates(context, it, labelSize, viewRotation) }
+        val dots = measurements.flatMap { listOf(it.start, it.end) }
+        return MeasureLabel.layout(inputs, dots, labelSize * 0.35f, labelSize * 0.1f)
+    }
+
+    /**
+     * A measurement or a labelled line: the line (with a tick across each end for a measurement,
+     * or an arrowhead for an arrow line) and its label in a pill at [place] (page units), turned
+     * along the line but never upside down. [a] and [b] are screen positions.
      */
     fun DrawScope.drawMeasurement(
         context: Context,
@@ -223,7 +247,9 @@ object PageRenderer {
         a: Offset,
         b: Offset,
         scale: Float,
-        viewRotation: Float = 0f
+        labelSize: Float,
+        place: MeasureLabel.Placement?,
+        toScreen: (Offset) -> Offset
     ) {
         val width = (m.width * scale).coerceAtLeast(1f)
         val halo = haloFor(m.color)
@@ -231,22 +257,43 @@ object PageRenderer {
         val dx = b.x - a.x
         val dy = b.y - a.y
         val len = hypot(dx, dy)
-        val tickHalf = MeasureLabel.tickHalf(width, m.labelSize * scale)
-        val nx = if (len > 0f) -dy / len else 0f
-        val ny = if (len > 0f) dx / len else 1f
-        val ticks = listOf(a, b).map { p ->
-            Offset(p.x + nx * tickHalf, p.y + ny * tickHalf) to Offset(p.x - nx * tickHalf, p.y - ny * tickHalf)
-        }
 
         drawLine(halo, a, b, haloWidth, StrokeCap.Round)
-        ticks.forEach { (s, e) -> drawLine(halo, s, e, haloWidth, StrokeCap.Round) }
-        drawLine(m.color, a, b, width, StrokeCap.Round)
-        ticks.forEach { (s, e) -> drawLine(m.color, s, e, width, StrokeCap.Round) }
+        if (m.isLine) {
+            if (m.arrow) {
+                with(StrokeDrawer) { drawArrow(a, b, m.color, width) }
+            } else {
+                drawLine(m.color, a, b, width, StrokeCap.Round)
+            }
+        } else {
+            val tickHalf = MeasureLabel.tickHalf(width, labelSize * scale)
+            val nx = if (len > 0f) -dy / len else 0f
+            val ny = if (len > 0f) dx / len else 1f
+            val ticks = listOf(a, b).map { p ->
+                Offset(p.x + nx * tickHalf, p.y + ny * tickHalf) to Offset(p.x - nx * tickHalf, p.y - ny * tickHalf)
+            }
+            ticks.forEach { (s, e) -> drawLine(halo, s, e, haloWidth, StrokeCap.Round) }
+            drawLine(m.color, a, b, width, StrokeCap.Round)
+            ticks.forEach { (s, e) -> drawLine(m.color, s, e, width, StrokeCap.Round) }
+        }
 
-        val textSize = m.labelSize * scale
+        if (place != null) drawMeasurementLabel(context, m, scale, labelSize, place, toScreen)
+    }
+
+    /** The label pill of [m] at [place] (page units). Drawn after all lines, so it sits on top. */
+    fun DrawScope.drawMeasurementLabel(
+        context: Context,
+        m: Measurement,
+        scale: Float,
+        labelSize: Float,
+        place: MeasureLabel.Placement,
+        toScreen: (Offset) -> Offset
+    ) {
+        val halo = haloFor(m.color)
+        val textSize = labelSize * scale
         if (textSize < 3f) return
-        val place = labelPlacement(context, m, a, b, scale, viewRotation) ?: return
         val text = m.displayText
+        if (text.isEmpty()) return
         val textPaint = labelPaint(context, textSize, m.color)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = m.color.toArgb() }
         val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -256,9 +303,11 @@ object PageRenderer {
         }
         val fm = textPaint.fontMetrics
         val textW = textPaint.measureText(text)
-        val c = place.center
-        val rect = RectF(c.x - place.width / 2f, c.y - place.height / 2f, c.x + place.width / 2f, c.y + place.height / 2f)
-        val r = place.height / 2f
+        val c = toScreen(place.center)
+        val pw = place.width * scale
+        val ph = place.height * scale
+        val rect = RectF(c.x - pw / 2f, c.y - ph / 2f, c.x + pw / 2f, c.y + ph / 2f)
+        val r = ph / 2f
         drawIntoCanvas { canvas ->
             val nc = canvas.nativeCanvas
             nc.save()
@@ -279,11 +328,10 @@ object PageRenderer {
         return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
     }
 
-    /** True when the world point [p] is on the measurement's line or on its label (world units). */
-    fun hitsMeasurement(context: Context, m: Measurement, p: Offset, threshold: Float, viewRotation: Float = 0f): Boolean {
+    /** True when the page point [p] is on the measurement's line or on its label [place]. */
+    fun hitsMeasurement(m: Measurement, p: Offset, threshold: Float, place: MeasureLabel.Placement?): Boolean {
         if (distanceToSegment(p, m.start, m.end) <= max(threshold, m.width * 2f)) return true
-        val place = labelPlacement(context, m, m.start, m.end, 1f, viewRotation) ?: return false
-        return place.contains(p, threshold * 0.5f)
+        return place?.contains(p, threshold * 0.5f) == true
     }
 
     /** World-space bounds of everything on a page: photos, strokes, text and measurements. */
@@ -311,10 +359,12 @@ object PageRenderer {
             val r = TextBounds.of(context, t)
             add(r.left, r.top, 0f); add(r.right, r.bottom, 0f)
         }
+        val labelSize = pageLabelSize(content.images)
+        val layout = labelLayout(context, content.measurements, labelSize)
         content.measurements.forEach { m ->
-            val pad = MeasureLabel.tickHalf(m.width, m.labelSize) + m.width
+            val pad = tickOf(m, labelSize) + m.width
             add(m.start.x, m.start.y, pad); add(m.end.x, m.end.y, pad)
-            labelPlacement(context, m, m.start, m.end, 1f)?.corners()?.forEach { add(it.x, it.y, m.width) }
+            layout[m.id]?.corners()?.forEach { add(it.x, it.y, m.width) }
         }
         content.shapes.forEach { sh -> sh.corners().forEach { add(it.x, it.y, sh.width * 3f) } }
         if (left > right || top > bottom) return null
@@ -347,8 +397,16 @@ object PageRenderer {
     }
 
     /** The topmost item at [p] (page units): notes and drawings before photos. */
-    fun hitItem(context: Context, content: PageContent, p: Offset, threshold: Float, viewRotation: Float = 0f): ItemRef? {
-        content.measurements.asReversed().firstOrNull { hitsMeasurement(context, it, p, threshold, viewRotation) }
+    fun hitItem(
+        context: Context,
+        content: PageContent,
+        p: Offset,
+        threshold: Float,
+        viewRotation: Float = 0f,
+        layout: Map<Long, MeasureLabel.Placement>? = null
+    ): ItemRef? {
+        val labels = layout ?: labelLayout(context, content.measurements, pageLabelSize(content.images), viewRotation)
+        content.measurements.asReversed().firstOrNull { hitsMeasurement(it, p, threshold, labels[it.id]) }
             ?.let { return ItemRef.Measure(it.id) }
         content.texts.asReversed().firstOrNull { TextBounds.of(context, it).inflate(threshold).contains(p) }
             ?.let { return ItemRef.Text(it.id) }
@@ -384,7 +442,7 @@ object PageRenderer {
             }
             is ItemRef.Measure -> {
                 val m = content.measurements.firstOrNull { it.id == ref.id } ?: return null
-                val pad = MeasureLabel.tickHalf(m.width, m.labelSize) + m.width
+                val pad = tickOf(m, pageLabelSize(content.images)) + m.width
                 box(minOf(m.x1, m.x2) - pad, minOf(m.y1, m.y2) - pad, maxOf(m.x1, m.x2) + pad, maxOf(m.y1, m.y2) + pad)
             }
             is ItemRef.Shape -> {

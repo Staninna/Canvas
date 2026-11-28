@@ -98,6 +98,7 @@ import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.toUpstreamModel
 import com.sameerasw.canvas.fork.ui.dialogs.MeasurementDialog
+import com.sameerasw.canvas.fork.ui.dialogs.LineLabelDialog
 import com.sameerasw.canvas.util.CanvasSharingHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -183,6 +184,8 @@ fun CanvasApp(
     var penStyle by rememberSaveable { mutableStateOf(PenStyle.NORMAL) }
     var penWidth by rememberSaveable { mutableFloatStateOf(4f) }
     var arrowWidth by rememberSaveable { mutableFloatStateOf(5f) }
+    var lineArrow by rememberSaveable { mutableStateOf(false) }
+    var labellingLineId by remember { mutableStateOf<Long?>(null) }
     var shapeType by rememberSaveable { mutableStateOf(ShapeType.RECTANGLE) }
     var shapeWidth by rememberSaveable { mutableFloatStateOf(5f) }
     var shapeFilled by rememberSaveable { mutableStateOf(false) }
@@ -418,6 +421,7 @@ fun CanvasApp(
                 currentPenStyle = penStyle,
                 currentShapeType = shapeType,
                 arrowWidth = arrowWidth,
+                lineArrow = lineArrow,
                 shapeWidth = shapeWidth,
                 shapeFilled = shapeFilled,
                 eraserRadiusPx = eraserRadiusPx,
@@ -452,8 +456,11 @@ fun CanvasApp(
                 onMeasurementMoveStart = { editor.beginMeasurementMove(it) },
                 onMeasurementMove = { editor.updateMeasurementMove(it) },
                 onMeasurementMoveEnd = { editor.endMeasurementMove() },
+                onAddLine = { editor.addMeasurement(it) },
                 onMeasurementTap = { id ->
-                    if (id != null) editingMeasurementId = id
+                    val tapped = measurements.firstOrNull { it.id == id }
+                    if (tapped != null && tapped.isLine) labellingLineId = tapped.id
+                    else if (id != null) editingMeasurementId = id
                     else message(context.getString(R.string.msg_measure_hint))
                 },
                 onTextTap = { world, hitId ->
@@ -589,6 +596,7 @@ fun CanvasApp(
                     penStyle = penStyle,
                     penWidth = penWidth,
                     arrowWidth = arrowWidth,
+                lineArrow = lineArrow,
                     shapeType = shapeType,
                     shapeWidth = shapeWidth,
                     shapeFilled = shapeFilled,
@@ -601,6 +609,7 @@ fun CanvasApp(
                     onPenStyleChange = { penStyle = it },
                     onPenWidthChange = { penWidth = it },
                     onArrowWidthChange = { arrowWidth = it },
+                    onLineArrowChange = { lineArrow = it },
                     onShapeTypeChange = { shapeType = it },
                     onShapeWidthChange = { shapeWidth = it },
                     onShapeFilledChange = { shapeFilled = it },
@@ -632,7 +641,9 @@ fun CanvasApp(
                                 pendingTextPosition = Offset(t.x, t.y)
                                 showTextDialog = true
                             }
-                            is ItemRef.Measure -> editingMeasurementId = sel.id
+                            is ItemRef.Measure ->
+                                if (measurements.firstOrNull { it.id == sel.id }?.isLine == true) labellingLineId = sel.id
+                                else editingMeasurementId = sel.id
                             else -> {}
                         }
                     },
@@ -656,7 +667,7 @@ fun CanvasApp(
                 currentTool = currentTool,
                 currentColor = if (currentTool == ForkTool.MEASURE) measureColor else currentColor,
                 currentSizePx = when (currentTool) {
-                    ForkTool.ARROW -> arrowWidth
+                    ForkTool.LINE -> arrowWidth
                     ForkTool.SHAPE -> shapeWidth
                     ForkTool.TEXT -> textSize / 4f
                     ForkTool.MEASURE -> measureWidth
@@ -716,6 +727,25 @@ fun CanvasApp(
             onDismissRequest = { showAbout = false },
             onToggleDeveloperMode = {}
         )
+    }
+
+    // Line tool: tap a line to name it (or delete it)
+    measurements.firstOrNull { it.id == labellingLineId }?.let { line ->
+        key(line.id) {
+            LineLabelDialog(
+                initial = line.label,
+                onSave = { label ->
+                    editor.updateMeasurement(line.copy(label = label))
+                    labellingLineId = null
+                },
+                onDelete = {
+                    editor.removeMeasurement(line.id)
+                    labellingLineId = null
+                    message(context.getString(R.string.msg_item_deleted), undoable = true)
+                },
+                onDismiss = { labellingLineId = null }
+            )
+        }
     }
 
     ForkTextOptionsDialog(
@@ -793,7 +823,7 @@ fun CanvasApp(
                     }
                     MeasureFormat.estimate(dialogMeasurement.pixelLength, unit, sameScale)
                 },
-                recentLabels = others.asReversed().map { it.label },
+                recentLabels = others.filterNot { it.isLine }.asReversed().map { it.label },
                 onConfirm = { label, value, unit ->
                     val done = dialogMeasurement.copy(label = label, value = value, unit = unit.key)
                     if (editingMeasurement != null) editor.updateMeasurement(done) else editor.addMeasurement(done)

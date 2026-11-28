@@ -142,6 +142,7 @@ fun CanvasSurface(
     currentPenStyle: PenStyle,
     currentShapeType: ShapeType,
     arrowWidth: Float,
+    lineArrow: Boolean,
     shapeWidth: Float,
     shapeFilled: Boolean,
     eraserRadiusPx: Float,
@@ -162,6 +163,7 @@ fun CanvasSurface(
     onAddShape: (RotatedShape) -> Unit,
     onMeasure: (start: Offset, end: Offset, width: Float, labelSize: Float) -> Unit,
     onMeasurementTap: (id: Long?) -> Unit,
+    onAddLine: (Measurement) -> Unit,
     onMeasurementMoveStart: (id: Long) -> Boolean,
     onMeasurementMove: (Measurement) -> Unit,
     onMeasurementMoveEnd: () -> Unit,
@@ -185,6 +187,8 @@ fun CanvasSurface(
     val penStyle by rememberUpdatedState(currentPenStyle)
     val shapeType by rememberUpdatedState(currentShapeType)
     val arrowWidthNow by rememberUpdatedState(arrowWidth)
+    val lineArrowNow by rememberUpdatedState(lineArrow)
+    val addLine by rememberUpdatedState(onAddLine)
     val shapeWidthNow by rememberUpdatedState(shapeWidth)
     val shapeFilledNow by rememberUpdatedState(shapeFilled)
     val eraserRadius by rememberUpdatedState(eraserRadiusPx)
@@ -208,6 +212,12 @@ fun CanvasSurface(
     val itemEnd by rememberUpdatedState(onSelectionTransformEnd)
     val uiDensity = LocalDensity.current
     val rotateHandleGapPx = with(uiDensity) { 34.dp.toPx() }
+    val snapReachPx = with(uiDensity) { 16.dp.toPx() }
+    val labelSize = remember(images) { PageRenderer.pageLabelSize(images) }
+    val labelLayout = remember(measurements, labelSize, viewport.rotation) {
+        PageRenderer.labelLayout(context, measurements, labelSize, viewport.rotation)
+    }
+    val labelLayoutNow by rememberUpdatedState(labelLayout)
     val selectionPadPx = with(uiDensity) { 10.dp.toPx() }
     val cornerHalfPx = with(uiDensity) { 6.dp.toPx() }
     val rotateRadiusPx = with(uiDensity) { 15.dp.toPx() }
@@ -239,6 +249,9 @@ fun CanvasSurface(
     var erasedTextIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var erasedMeasurementIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var erasedShapeIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // Line / measure ends caught by snapping while drawing (page units), shown with a ring
+    var snapStart by remember { mutableStateOf<Offset?>(null) }
+    var snapEnd by remember { mutableStateOf<Offset?>(null) }
 
     // The page's photos, decoded once each at a size that lets all of them fit in memory
     // together; when photos are added, the ones already shown are decoded again smaller.
@@ -261,6 +274,35 @@ fun CanvasSurface(
     }
 
     fun pageNow() = PageContent(strokesNow, textsNow, measurementsNow, imagesNow, shapesNow)
+
+    /** Which kind of line item the current tool works on (measure tool: measurements, line tool: lines). */
+    fun kindFor(tool: ForkTool): String? = when (tool) {
+        ForkTool.MEASURE -> Measurement.KIND_MEASURE
+        ForkTool.LINE -> Measurement.KIND_LINE
+        else -> null
+    }
+
+    /**
+     * Where a line or measurement end should snap to: the nearest end of another line or
+     * measurement, end of a drawn straight line or arrow, or corner of a shape, within a fixed
+     * reach on screen. [except] leaves one item out (the one being moved).
+     */
+    fun snapTarget(screen: Offset, except: Long? = null): Offset? {
+        val points = ArrayList<Offset>()
+        measurementsNow.forEach { if (it.id != except) { points += it.start; points += it.end } }
+        strokesNow.forEach { st ->
+            val pts = st.points
+            if (pts.size >= 2 && (st.isArrow || st.shapeType == ShapeType.LINE)) { points += pts.first(); points += pts.last() }
+            if (pts.size >= 2 && st.shapeType == ShapeType.RECTANGLE) {
+                val a = pts.first()
+                val b = pts.last()
+                points += listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y))
+            }
+        }
+        shapesNow.forEach { points += it.outline() }
+        return points.minByOrNull { (viewport.toScreen(it) - screen).getDistance() }
+            ?.takeIf { (viewport.toScreen(it) - screen).getDistance() <= snapReachPx }
+    }
 
     fun outlineCenter(o: List<Offset>) = Offset(o.sumOf { it.x.toDouble() }.toFloat() / o.size, o.sumOf { it.y.toDouble() }.toFloat() / o.size)
 
@@ -303,8 +345,11 @@ fun CanvasSurface(
         return true
     }
 
-    fun hitMeasurement(world: Offset, threshold: Float): Measurement? =
-        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(context, it, world, threshold, viewport.rotation) }
+    fun hitMeasurement(world: Offset, threshold: Float, kindFilter: String? = null): Measurement? =
+        measurementsNow.lastOrNull { m ->
+            (kindFilter == null || m.isLine == (kindFilter == Measurement.KIND_LINE)) &&
+                PageRenderer.hitsMeasurement(m, world, threshold, labelLayoutNow[m.id])
+        }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
         textsNow.lastOrNull { TextBounds.of(context, it).inflate(slop).contains(world) }
@@ -416,6 +461,8 @@ fun CanvasSurface(
                     }
 
                     fun clearStroke() {
+                        snapStart = null
+                        snapEnd = null
                         currentStroke.clear()
                         currentStylusPoints.clear()
                         activeTool = null
@@ -444,18 +491,29 @@ fun CanvasSurface(
                                 if (!moved) HapticUtil.performClick(haptics)
                             }
 
-                            ForkTool.ARROW -> if (moved && points.size >= 2) {
-                                addStroke(
-                                    DrawStroke(
-                                        listOf(points.first(), points.last()),
-                                        color,
-                                        width = arrowWidthNow,
-                                        isArrow = true,
-                                        stylusPoints = if (isStylus && stylusPts.size >= 2)
-                                            listOf(stylusPts.first(), stylusPts.last()) else null,
-                                        isFromStylus = isStylus
+                            ForkTool.LINE -> {
+                                val a = snapStart ?: points.firstOrNull() ?: downWorld
+                                val b = snapEnd ?: points.lastOrNull() ?: downWorld
+                                val longEnough = (viewport.toScreen(b) - viewport.toScreen(a)).getDistance() > slop * 2
+                                if (moved && longEnough) {
+                                    // A plain (or arrow) line, no questions asked; tap it later to label it
+                                    addLine(
+                                        Measurement.of(
+                                            id = System.currentTimeMillis(),
+                                            start = a,
+                                            end = b,
+                                            color = color,
+                                            width = arrowWidthNow / viewport.homeScale,
+                                            labelSize = labelSize,
+                                            kind = Measurement.KIND_LINE,
+                                            arrow = lineArrowNow
+                                        )
                                     )
-                                )
+                                    HapticUtil.performToggleOn(haptics)
+                                } else {
+                                    measurementTap(hitMeasurement(downWorld, slop * 1.5f / viewport.scale, Measurement.KIND_LINE)?.id)
+                                    HapticUtil.performClick(haptics)
+                                }
                             }
 
                             ForkTool.SHAPE -> if (moved && points.size >= 2 && viewport.isRotated &&
@@ -502,14 +560,14 @@ fun CanvasSurface(
                             }
 
                             ForkTool.MEASURE -> {
-                                val a = points.firstOrNull() ?: downWorld
-                                val b = points.lastOrNull() ?: downWorld
-                                val longEnough = hypot(b.x - a.x, b.y - a.y) * viewport.scale > slop * 2
+                                val a = snapStart ?: points.firstOrNull() ?: downWorld
+                                val b = snapEnd ?: points.lastOrNull() ?: downWorld
+                                val longEnough = (viewport.toScreen(b) - viewport.toScreen(a)).getDistance() > slop * 2
                                 if (moved && longEnough) {
-                                    measure(a, b, measureWidthNow / viewport.scale, measureLabelNow / viewport.scale)
+                                    measure(a, b, measureWidthNow / viewport.homeScale, labelSize)
                                     HapticUtil.performToggleOn(haptics)
                                 } else {
-                                    val hit = hitMeasurement(downWorld, slop * 1.5f / viewport.scale)
+                                    val hit = hitMeasurement(downWorld, slop * 1.5f / viewport.scale, Measurement.KIND_MEASURE)
                                     measurementTap(hit?.id)
                                     HapticUtil.performClick(haptics)
                                 }
@@ -540,15 +598,16 @@ fun CanvasSurface(
 
                     // Measure tool on a measurement: an end dot moves that end (1 or 2), the line
                     // or its label moves all of it (0)
-                    val measureGrab: Pair<Measurement, Int>? = if (effectiveTool == ForkTool.MEASURE) {
+                    val grabKind = kindFor(effectiveTool)
+                    val measureGrab: Pair<Measurement, Int>? = if (grabKind != null) {
                         val reach = handleRadiusPx * 1.8f
-                        measurementsNow.asReversed().firstNotNullOfOrNull { m ->
+                        measurementsNow.asReversed().filter { (it.kind == grabKind) }.firstNotNullOfOrNull { m ->
                             when {
                                 (viewport.toScreen(m.start) - down.position).getDistance() <= reach -> m to 1
                                 (viewport.toScreen(m.end) - down.position).getDistance() <= reach -> m to 2
                                 else -> null
                             }
-                        } ?: hitMeasurement(downWorld, slop * 1.5f / viewport.scale)?.let { it to 0 }
+                        } ?: hitMeasurement(downWorld, slop * 1.5f / viewport.scale, grabKind)?.let { it to 0 }
                     } else null
                     var measureMoving = false
 
@@ -563,6 +622,7 @@ fun CanvasSurface(
                         clearStroke()
                         activeTool = effectiveTool
                         strokeIsStylus = isStylus
+                        if (effectiveTool == ForkTool.LINE || effectiveTool == ForkTool.MEASURE) snapStart = snapTarget(down.position)
                         addPoint(down, down.position)
                         if (effectiveTool == ForkTool.ERASER) eraseAt(down.position)
                         down.consume()
@@ -639,10 +699,14 @@ fun CanvasSurface(
                                 if (mode == GestureMode.MEASURE_MOVE && grab != null) {
                                     val d = viewport.toWorld(c.position) - downWorld
                                     val m0 = grab.first
+                                    // A dragged end snaps onto another line's end or a corner
+                                    val endScreen = viewport.toScreen((if (grab.second == 1) m0.start else m0.end) + d)
+                                    val snap = if (grab.second == 0) null else snapTarget(endScreen, except = m0.id)
+                                    snapEnd = snap
                                     measureMove(
                                         when (grab.second) {
-                                            1 -> m0.copy(x1 = m0.x1 + d.x, y1 = m0.y1 + d.y)
-                                            2 -> m0.copy(x2 = m0.x2 + d.x, y2 = m0.y2 + d.y)
+                                            1 -> (snap ?: (m0.start + d)).let { m0.copy(x1 = it.x, y1 = it.y) }
+                                            2 -> (snap ?: (m0.end + d)).let { m0.copy(x2 = it.x, y2 = it.y) }
                                             else -> m0.copy(x1 = m0.x1 + d.x, y1 = m0.y1 + d.y, x2 = m0.x2 + d.x, y2 = m0.y2 + d.y)
                                         }
                                     )
@@ -725,6 +789,7 @@ fun CanvasSurface(
                                 } else {
                                     c.historical.forEach { h -> addPoint(c, h.position) }
                                     addPoint(c, c.position)
+                                    if (activeTool == ForkTool.LINE || activeTool == ForkTool.MEASURE) snapEnd = snapTarget(c.position)
                                     travel += c.positionChange().getDistance()
                                     if (!drawingNotified && travel > slop) {
                                         drawingNotified = true
@@ -778,11 +843,12 @@ fun CanvasSurface(
                         GestureMode.MEASURE_MOVE -> if (measureMoving) {
                             measureMoveEnd()
                             measureMoving = false
+                            snapEnd = null
                         }
 
                         GestureMode.HAND_PENDING -> {
                             // A tap with the move tool selects what is under it (or clears it)
-                            val hit = PageRenderer.hitItem(context, pageNow(), downWorld, slop / viewport.scale, viewport.rotation)
+                            val hit = PageRenderer.hitItem(context, pageNow(), downWorld, slop / viewport.scale, viewport.rotation, labelLayoutNow)
                             if (hit != selectionNow) HapticUtil.performClick(haptics)
                             select(hit)
                         }
@@ -875,16 +941,21 @@ fun CanvasSurface(
                 textDragDelta = textDragDelta,
                 shapes = shapes,
                 hiddenShapeIds = erasedShapeIds,
-                viewRotation = rotation
+                viewRotation = rotation,
+                labelLayout = labelLayout
             )
 
             // A measurement waiting for its value in the dialog
-            pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale, rotation) }
+            pendingMeasurement?.let { m ->
+                val place = PageRenderer.labelCandidates(context, m, labelSize, rotation).firstOrNull()
+                drawMeasurement(context, m, screen(m.start), screen(m.end), scale, labelSize, place, ::screen)
+            }
 
-            // Measure tool: a dot on each end shows where to grab to move it
-            if (currentTool == ForkTool.MEASURE) {
+            // Measure / line tool: a dot on each end of its items shows where to grab to move it
+            val dotKind = kindFor(currentTool)
+            if (dotKind != null) {
                 val r = handleRadiusPx * 0.42f
-                measurements.forEach { m ->
+                measurements.filter { it.kind == dotKind }.forEach { m ->
                     listOf(m.start, m.end).forEach { p ->
                         val c = screen(p)
                         drawCircle(Color.Black.copy(alpha = 0.3f), r + onePx, c)
@@ -914,29 +985,25 @@ fun CanvasSurface(
                     }
                 }
 
-                ForkTool.ARROW -> if (currentStroke.size >= 2) with(StrokeDrawer) {
-                    drawArrow(
-                        screen(currentStroke.first()),
-                        screen(currentStroke.last()),
-                        currentColor,
-                        arrowWidth * scale
-                    )
-                }
-
-                ForkTool.MEASURE -> if (currentStroke.size >= 2) {
-                    val a = currentStroke.first()
-                    val b = currentStroke.last()
-                    drawMeasurement(
-                        context,
-                        Measurement.of(0L, a, b, color = currentColor, width = measureWidth / scale, labelSize = measureLabelSizePx / scale),
-                        screen(a),
-                        screen(b),
-                        scale,
-                        rotation
-                    )
+                ForkTool.LINE, ForkTool.MEASURE -> if (currentStroke.size >= 2) {
+                    val a = snapStart ?: currentStroke.first()
+                    val b = snapEnd ?: currentStroke.last()
+                    val preview = if (activeTool == ForkTool.LINE) {
+                        Measurement.of(0L, a, b, color = currentColor, width = arrowWidth / viewport.homeScale, kind = Measurement.KIND_LINE, arrow = lineArrow)
+                    } else {
+                        Measurement.of(0L, a, b, color = currentColor, width = measureWidth / viewport.homeScale)
+                    }
+                    drawMeasurement(context, preview, screen(a), screen(b), scale, labelSize, null, ::screen)
                 }
 
                 else -> {}
+            }
+
+            // A ring where an end snapped onto another line's end or a corner
+            listOfNotNull(snapStart, snapEnd).forEach { p ->
+                val c = screen(p)
+                drawCircle(Color.Black.copy(alpha = 0.35f), handleRadiusPx * 0.75f, c, style = Stroke(width = onePx * 4f))
+                drawCircle(Color.White, handleRadiusPx * 0.75f, c, style = Stroke(width = onePx * 2f))
             }
         }
 
