@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.sameerasw.canvas.R
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
-import com.sameerasw.canvas.model.ToolType
+import com.sameerasw.canvas.fork.ui.ForkTool
 import com.sameerasw.canvas.utils.HapticUtil
 
 /** Curated ink palette: columns are hues, rows are core / light / deep. */
@@ -83,6 +83,7 @@ const val TEXT_MIN = 8f
 const val TEXT_MAX = 128f
 const val ERASER_MIN = 8f
 const val ERASER_MAX = 80f
+const val MEASURE_MAX = 16f
 
 /**
  * Options for the current tool in one consistent card: style, size (with a true-to-scale
@@ -90,7 +91,7 @@ const val ERASER_MAX = 80f
  */
 @Composable
 fun ToolOptionsPanel(
-    tool: ToolType,
+    tool: ForkTool,
     color: Color,
     penStyle: PenStyle,
     penWidth: Float,
@@ -100,6 +101,7 @@ fun ToolOptionsPanel(
     shapeFilled: Boolean,
     textSize: Float,
     eraserSize: Float,
+    measureWidth: Float,
     onColorChange: (Color) -> Unit,
     onPenStyleChange: (PenStyle) -> Unit,
     onPenWidthChange: (Float) -> Unit,
@@ -109,6 +111,7 @@ fun ToolOptionsPanel(
     onShapeFilledChange: (Boolean) -> Unit,
     onTextSizeChange: (Float) -> Unit,
     onEraserSizeChange: (Float) -> Unit,
+    onMeasureWidthChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -149,18 +152,18 @@ fun ToolOptionsPanel(
                 }
 
                 when (t) {
-                    ToolType.PEN -> {
+                    ForkTool.PEN -> {
                         PenStylePicker(penStyle, onPenStyleChange)
                         SizeRow(penWidth, PEN_MIN..PEN_MAX, onPenWidthChange) { StrokePreview(color, penWidth) }
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ToolType.ARROW -> {
+                    ForkTool.ARROW -> {
                         SizeRow(arrowWidth, PEN_MIN..PEN_MAX, onArrowWidthChange) { StrokePreview(color, arrowWidth) }
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ToolType.SHAPE -> {
+                    ForkTool.SHAPE -> {
                         ShapePicker(shapeType, onShapeTypeChange)
                         Row(
                             Modifier
@@ -181,7 +184,7 @@ fun ToolOptionsPanel(
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ToolType.TEXT -> {
+                    ForkTool.TEXT -> {
                         SizeRow(textSize, TEXT_MIN..TEXT_MAX, onTextSizeChange) {
                             Text(
                                 "Aa",
@@ -194,7 +197,7 @@ fun ToolOptionsPanel(
                         Hint(R.string.hint_text)
                     }
 
-                    ToolType.ERASER -> {
+                    ForkTool.ERASER -> {
                         SizeRow(eraserSize, ERASER_MIN..ERASER_MAX, onEraserSizeChange) {
                             val d by animateDpAsState(eraserSize.dp.coerceAtMost(44.dp) , label = "eraser")
                             Box(
@@ -205,7 +208,13 @@ fun ToolOptionsPanel(
                         }
                     }
 
-                    ToolType.HAND -> Hint(R.string.hint_hand)
+                    ForkTool.MEASURE -> {
+                        SizeRow(measureWidth, PEN_MIN..MEASURE_MAX, onMeasureWidthChange) { StrokePreview(color, measureWidth) }
+                        PaletteGrid(color, onColorChange)
+                        Hint(R.string.hint_measure)
+                    }
+
+                    ForkTool.HAND -> Hint(R.string.hint_hand)
                 }
             }
         }

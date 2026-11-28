@@ -1,13 +1,10 @@
 package com.sameerasw.canvas.fork.settings
 
 import android.app.Activity
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,19 +56,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.sameerasw.canvas.CanvasModel
-import com.sameerasw.canvas.CanvasViewModel
 import com.sameerasw.canvas.R
 import com.sameerasw.canvas.SettingsRepository
 import com.sameerasw.canvas.fork.ForkSettings
+import com.sameerasw.canvas.fork.projects.MeasureUnit
 import com.sameerasw.canvas.fork.ui.theme.ForkTheme
-import com.sameerasw.canvas.util.CanvasSharingHelper
 import com.sameerasw.canvas.utils.HapticUtil
-import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class ForkSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,55 +92,7 @@ fun ForkSettingsScreen() {
     val autoHideUi by ForkSettings.autoHideUi.collectAsState()
     val fingerGestures by ForkSettings.fingerGestures.collectAsState()
 
-    val canvasViewModel: CanvasViewModel = viewModel()
-    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val model = CanvasModel(
-                canvasViewModel.strokes.value,
-                canvasViewModel.texts.value,
-                canvasViewModel.backgroundImageUri.value
-            )
-            CanvasSharingHelper.exportCanvas(context, model, uri)
-            HapticUtil.performSuccess(haptics)
-            snackbar.showSnackbar(context.getString(R.string.msg_canvas_exported))
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) pendingImportUri = uri
-    }
-
-    pendingImportUri?.let { uri ->
-        AlertDialog(
-            onDismissRequest = { pendingImportUri = null },
-            icon = { Icon(painterResource(R.drawable.rounded_download_24), contentDescription = null) },
-            title = { Text(stringResource(R.string.import_warning_title)) },
-            text = { Text(stringResource(R.string.import_warning_message)) },
-            confirmButton = {
-                Button(onClick = {
-                    pendingImportUri = null
-                    scope.launch {
-                        val model = CanvasSharingHelper.importCanvas(context, uri)
-                        if (model != null) {
-                            canvasViewModel.importCanvasState(model)
-                            HapticUtil.performSuccess(haptics)
-                            snackbar.showSnackbar(context.getString(R.string.msg_canvas_imported))
-                        } else {
-                            snackbar.showSnackbar(context.getString(R.string.msg_import_failed))
-                        }
-                    }
-                }) { Text(stringResource(R.string.action_import)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImportUri = null }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
-    }
+    val measureUnit by ForkSettings.measureUnit.collectAsState()
 
     Scaffold(
         modifier = Modifier
@@ -276,44 +218,24 @@ fun ForkSettingsScreen() {
                     )
                 }
 
-                SectionHeader(R.string.settings_section_data)
+                SectionHeader(R.string.settings_section_measure)
                 SettingsGroup {
-                    Column(Modifier.padding(20.dp)) {
-                        Text(
-                            stringResource(R.string.label_share_canvas),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stringResource(R.string.settings_share_desc),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                                    exportLauncher.launch("canvas-$ts.canvas")
-                                },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(vertical = 14.dp)
-                            ) {
-                                Icon(painterResource(R.drawable.rounded_ios_share_24), null, Modifier.size(18.dp))
-                                Spacer(Modifier.size(8.dp))
-                                Text(stringResource(R.string.action_export))
+                    ChoiceSetting(
+                        title = R.string.settings_measure_unit,
+                        options = MeasureUnit.entries,
+                        selected = measureUnit,
+                        label = {
+                            when (it) {
+                                MeasureUnit.CM -> R.string.unit_cm
+                                MeasureUnit.MM -> R.string.unit_mm
+                                MeasureUnit.INCH -> R.string.unit_inch
                             }
-                            FilledTonalButton(
-                                onClick = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(vertical = 14.dp)
-                            ) {
-                                Icon(painterResource(R.drawable.rounded_download_24), null, Modifier.size(18.dp))
-                                Spacer(Modifier.size(8.dp))
-                                Text(stringResource(R.string.action_import))
-                            }
+                        },
+                        onSelect = {
+                            HapticUtil.performClick(haptics)
+                            ForkSettings.setMeasureUnit(it)
                         }
-                    }
+                    )
                 }
             }
         }

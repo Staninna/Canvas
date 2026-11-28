@@ -32,10 +32,7 @@
     <string name="action_redo">Redo</string>
     <string name="action_share">Share</string>
     <string name="action_more">More options</string>
-    <string name="action_background_image">Background image</string>
-    <string name="action_remove_background_image">Remove background image</string>
     <string name="action_invert">Invert ink</string>
-    <string name="action_clear_canvas">Clear canvas</string>
     <string name="action_settings">Settings</string>
     <string name="action_about">About</string>
     <string name="zoom_percent">%1$d%%</string>
@@ -53,9 +50,6 @@
     <string name="text_dialog_placeholder">Type something</string>
     <string name="text_options_title">Text</string>
     <string name="text_options_hint">Tip: with the Text tool, drag text to move it.</string>
-    <string name="clear_dialog_title">Clear the canvas?</string>
-    <string name="clear_dialog_message">Removes all strokes, text and the background image. You can undo this right after.</string>
-    <string name="msg_canvas_cleared">Canvas cleared</string>
     <string name="msg_nothing_to_export">Nothing to share yet</string>
     <string name="msg_export_failed">Couldn\'t export the image</string>
     <string name="msg_ink_inverted">Ink inverted</string>
@@ -68,7 +62,6 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_canvas">Canvas</string>
     <string name="settings_section_feel">Feel</string>
-    <string name="settings_section_data">Your canvas</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_system">System</string>
@@ -87,8 +80,108 @@
     <string name="settings_haptics_off">Off</string>
     <string name="settings_haptics_min">Subtle</string>
     <string name="settings_haptics_full">Full</string>
-    <string name="settings_share_desc">Save your whole canvas to a file, or load one. Loading replaces the current canvas.</string>
     <string name="msg_canvas_exported">Canvas exported</string>
-    <string name="msg_canvas_imported">Canvas imported</string>
     <string name="msg_import_failed">Couldn\'t import that file</string>
+
+    <!-- Projects (fork) -->
+    <string name="projects_title">Projects</string>
+    <plurals name="projects_count">
+        <item quantity="one">%d project</item>
+        <item quantity="other">%d projects</item>
+    </plurals>
+    <plurals name="pages_count">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <string name="projects_empty_title">Start your first project</string>
+    <string name="projects_empty_message">Keep each thing you make in its own project: photograph it, draw over the photos and note every length you measure.</string>
+    <string name="projects_search_hint">Search projects</string>
+    <string name="projects_no_results">No project matches “%1$s”</string>
+    <string name="action_clear_search">Clear search</string>
+    <string name="action_new_project">New project</string>
+    <string name="new_project_title">New project</string>
+    <string name="new_project_hint">e.g. Summer dress</string>
+    <string name="action_create">Create</string>
+    <string name="rename_project_title">Rename project</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_pin">Pin to top</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="cd_pinned">Pinned</string>
+    <string name="action_delete_project">Delete project</string>
+    <string name="msg_project_deleted">Deleted “%1$s”</string>
+    <string name="project_untitled">Untitled project</string>
+    <string name="project_default_legacy_name">My canvas</string>
+    <string name="project_quick_notes">Quick notes</string>
+    <string name="time_just_now">Just now</string>
+    <string name="edited_time">edited %1$s</string>
+
+    <!-- Pages (fork) -->
+    <string name="tab_pages">Pages · %1$d</string>
+    <string name="tab_measurements">Measurements · %1$d</string>
+    <string name="page_default_title">Page %1$d</string>
+    <string name="pages_empty_title">Add your first page</string>
+    <string name="pages_empty_message">A page is a photo you draw on, or a blank sheet.</string>
+    <string name="add_page_title">Add a page</string>
+    <string name="action_add_page">Add page</string>
+    <string name="action_take_photo">Take photo</string>
+    <string name="action_retake_photo">Take a new photo</string>
+    <string name="action_choose_photo">Choose photo</string>
+    <string name="action_replace_photo">Replace photo</string>
+    <string name="action_remove_photo">Remove photo</string>
+    <string name="action_choose_photos">Choose photos</string>
+    <string name="action_blank_page">Blank page</string>
+    <string name="add_page_camera_desc">Snap the fabric, pattern or piece</string>
+    <string name="add_page_gallery_desc">Pick one or more from your photos</string>
+    <string name="add_page_blank_desc">Sketch and take notes</string>
+    <string name="rename_page_title">Rename page</string>
+    <string name="rename_page_hint">e.g. Front bodice</string>
+    <string name="action_move_earlier">Move earlier</string>
+    <string name="action_move_later">Move later</string>
+    <string name="action_delete_page">Delete page</string>
+    <string name="msg_page_deleted">Deleted “%1$s”</string>
+    <string name="cd_open_page">Open page</string>
+    <string name="cd_back_to_project">Back to project</string>
+    <string name="action_import_canvas_file">Import .canvas file</string>
+    <string name="action_export_canvas_file">Save as .canvas file</string>
+    <string name="action_clear_page">Clear drawing</string>
+    <string name="clear_page_dialog_title">Clear this page?</string>
+    <string name="clear_page_dialog_message">Removes the drawing, text and measurements. The photo stays. You can undo this.</string>
+    <string name="msg_page_cleared">Page cleared</string>
+    <string name="msg_photo_removed">Photo removed</string>
+    <string name="msg_photo_failed">Couldn’t add that photo</string>
+    <string name="msg_some_photos_failed">Some photos couldn’t be added</string>
+    <string name="msg_no_camera">No camera app available</string>
+
+    <!-- Measure tool (fork) -->
+    <string name="tool_measure">Measure</string>
+    <string name="hint_measure">Drag along an edge to measure it, then type the length. Tap a measurement to change it.</string>
+    <string name="msg_measure_hint">Drag along an edge to add a measurement</string>
+    <string name="measure_dialog_add_title">Add measurement</string>
+    <string name="measure_dialog_edit_title">Edit measurement</string>
+    <string name="measure_label_name">Name (optional)</string>
+    <string name="measure_label_name_hint">e.g. Waist</string>
+    <string name="measure_label_value">Value</string>
+    <string name="measure_estimate">About %1$s %2$s · use estimate</string>
+    <string name="msg_measurement_deleted">Measurement deleted</string>
+    <string name="measurement_unnamed">Measurement</string>
+    <string-array name="measure_label_presets">
+        <item>Length</item>
+        <item>Width</item>
+        <item>Waist</item>
+        <item>Hip</item>
+        <item>Bust</item>
+        <item>Inseam</item>
+        <item>Sleeve</item>
+        <item>Seam allowance</item>
+        <item>Hem</item>
+    </string-array>
+    <string name="measurements_empty_title">No measurements yet</string>
+    <string name="measurements_empty_message">Open a page and use the Measure tool to note a length. Every measurement in this project shows up here.</string>
+    <string name="action_copy_all">Copy all</string>
+    <string name="msg_measurements_copied">Measurements copied</string>
+    <string name="settings_section_measure">Measurements</string>
+    <string name="settings_measure_unit">Unit for new measurements</string>
+    <string name="unit_cm">cm</string>
+    <string name="unit_mm">mm</string>
+    <string name="unit_inch">inch</string>
 </resources>

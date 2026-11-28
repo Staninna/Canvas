@@ -1,7 +1,12 @@
 package com.sameerasw.canvas.fork.ui
 
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
@@ -43,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,15 +73,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.sameerasw.canvas.CanvasViewModel
-import com.sameerasw.canvas.CropActivity
 import com.sameerasw.canvas.R
 import com.sameerasw.canvas.fork.settings.ForkSettingsActivity
-import com.sameerasw.canvas.CanvasModel
 import com.sameerasw.canvas.fork.ForkSettings
 import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
-import com.sameerasw.canvas.model.ToolType
+import com.sameerasw.canvas.fork.editor.EditorViewModel
+import com.sameerasw.canvas.fork.projects.MeasureFormat
+import com.sameerasw.canvas.fork.projects.MeasureUnit
+import com.sameerasw.canvas.fork.projects.Measurement
+import com.sameerasw.canvas.fork.projects.PhotoStore
+import com.sameerasw.canvas.fork.projects.toUpstreamModel
+import com.sameerasw.canvas.fork.ui.dialogs.MeasurementDialog
+import com.sameerasw.canvas.util.CanvasSharingHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.sameerasw.canvas.ui.components.NotesRolePanel
 import com.sameerasw.canvas.fork.ui.chrome.CanvasTopBar
 import com.sameerasw.canvas.fork.ui.chrome.ToolDock
@@ -82,22 +96,25 @@ import com.sameerasw.canvas.fork.ui.chrome.ToolOptionsPanel
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextInputDialog
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextOptionsDialog
 import com.sameerasw.canvas.ui.components.sheets.AboutBottomSheet
-import com.sameerasw.canvas.ui.drawing.BitmapExportHelper
 import com.sameerasw.canvas.ui.drawing.BitmapStorageHelper
 import com.sameerasw.canvas.ui.modifiers.BlurDirection
 import com.sameerasw.canvas.ui.modifiers.progressiveBlur
 import com.sameerasw.canvas.fork.ui.theme.isAppInDarkTheme
-import com.sameerasw.canvas.util.GsonProvider
 import com.sameerasw.canvas.utils.HapticUtil
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * The page editor: one page of a project, its photo and everything drawn on it.
+ * [viewModel] (upstream's) still supplies blur and notes-role state; the page itself is in [editor].
+ */
 @Composable
 fun CanvasApp(
     viewModel: CanvasViewModel,
-    onPickBackground: () -> Unit,
+    editor: EditorViewModel,
+    onBack: () -> Unit,
     onRequestNotesRole: () -> Unit,
     onLaunchContentCapture: () -> Unit
 ) {
@@ -109,11 +126,13 @@ fun CanvasApp(
     val viewport = rememberCanvasViewportState()
 
     // Document
-    val strokes by viewModel.strokes.collectAsState()
-    val texts by viewModel.texts.collectAsState()
-    val backgroundImageUri by viewModel.backgroundImageUri.collectAsState()
-    val canUndo by viewModel.canUndo.collectAsState()
-    val canRedo by viewModel.canRedo.collectAsState()
+    val strokes by editor.strokes.collectAsState()
+    val texts by editor.texts.collectAsState()
+    val measurements by editor.measurements.collectAsState()
+    val photo by editor.photo.collectAsState()
+    val photoUri = remember(photo) { editor.photoUri(photo) }
+    val canUndo by editor.canUndo.collectAsState()
+    val canRedo by editor.canRedo.collectAsState()
     val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
 
     // Notes role
@@ -126,10 +145,11 @@ fun CanvasApp(
     val canvasBackground by ForkSettings.canvasBackground.collectAsState()
     val autoHideUi by ForkSettings.autoHideUi.collectAsState()
     val fingerGestures by ForkSettings.fingerGestures.collectAsState()
+    val defaultUnit by ForkSettings.measureUnit.collectAsState()
 
     // Tools (survive rotation)
     val dark = isAppInDarkTheme()
-    var currentTool by rememberSaveable { mutableStateOf(ToolType.PEN) }
+    var currentTool by rememberSaveable { mutableStateOf(if (photo != null) ForkTool.MEASURE else ForkTool.PEN) }
     var colorArgb by rememberSaveable { mutableStateOf(if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()) }
     val currentColor = Color(colorArgb)
     var penStyle by rememberSaveable { mutableStateOf(PenStyle.NORMAL) }
@@ -140,6 +160,10 @@ fun CanvasApp(
     var shapeFilled by rememberSaveable { mutableStateOf(false) }
     var textSize by rememberSaveable { mutableFloatStateOf(48f) }
     var eraserSize by rememberSaveable { mutableFloatStateOf(24f) }
+    var measureWidth by rememberSaveable { mutableFloatStateOf(3f) }
+    // Measurements default to a bold red that reads on fabric and paper alike
+    var measureColorArgb by rememberSaveable { mutableStateOf(0xFFE53935.toInt()) }
+    val measureColor = Color(measureColorArgb)
 
     // Default ink follows the theme, so it never disappears into the background
     LaunchedEffect(dark) {
@@ -159,8 +183,14 @@ fun CanvasApp(
     var pendingTextValue by remember { mutableStateOf("") }
     var selectedTextId by remember { mutableStateOf<Long?>(null) }
     var canvasViewSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var photoSize by remember { mutableStateOf<IntSize?>(null) }
+    var fittedTo by remember { mutableStateOf<IntSize?>(null) }
+    var pendingMeasurement by remember { mutableStateOf<Measurement?>(null) }
+    var editingMeasurementId by remember { mutableStateOf<Long?>(null) }
+    var importingPhoto by remember { mutableStateOf(false) }
 
     BackHandler(enabled = optionsOpen) { optionsOpen = false }
+    BackHandler(enabled = !optionsOpen) { onBack() }
 
     fun message(text: String, undoable: Boolean = false) {
         scope.launch {
@@ -170,12 +200,77 @@ fun CanvasApp(
                 actionLabel = if (undoable) context.getString(R.string.action_undo) else null,
                 duration = SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed) viewModel.undo()
+            if (result == SnackbarResult.ActionPerformed) editor.undo()
         }
     }
 
+    // A photo opens fitted between the toolbars; that view is also where "reset zoom" goes.
+    val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
+    LaunchedEffect(photoSize, canvasViewSize) {
+        val size = photoSize ?: return@LaunchedEffect
+        if (size == fittedTo || canvasViewSize.width <= 1) return@LaunchedEffect
+        with(density) {
+            viewport.fitHome(
+                worldW = size.width.toFloat(),
+                worldH = size.height.toFloat(),
+                viewW = canvasViewSize.width.toFloat(),
+                viewH = canvasViewSize.height.toFloat(),
+                top = statusTopPx + 72.dp.toPx(),
+                bottom = navBottomPx + 92.dp.toPx(),
+                side = 12.dp.toPx()
+            )
+        }
+        fittedTo = size
+    }
+
+    // Photo for this page: from the camera or the photo picker, copied into app storage
+    var cameraTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    fun usePhoto(uri: Uri) {
+        importingPhoto = true
+        scope.launch {
+            val name = PhotoStore.importFrom(context, uri)
+            importingPhoto = false
+            if (name != null) {
+                editor.setPhoto(name)
+                currentTool = ForkTool.MEASURE
+            } else {
+                message(context.getString(R.string.msg_photo_failed))
+            }
+        }
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val target = cameraTarget
+        cameraTarget = null
+        if (ok && target != null) usePhoto(Uri.parse(target))
+    }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) usePhoto(uri)
+    }
+    fun launchCamera() {
+        try {
+            val target = PhotoStore.newCameraTarget(context)
+            cameraTarget = target.toString()
+            takePhoto.launch(target)
+        } catch (_: Exception) {
+            message(context.getString(R.string.msg_no_camera))
+        }
+    }
+
+    val exportFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            CanvasSharingHelper.exportCanvas(context, editor.currentContent().toUpstreamModel(photoUri), uri)
+            message(context.getString(R.string.msg_canvas_exported))
+        }
+    }
+
+    val pageBackground = MaterialTheme.colorScheme.background
     fun share() {
-        if (strokes.isEmpty() && texts.isEmpty() && backgroundImageUri == null) {
+        val content = editor.currentContent()
+        if (content.isEmpty && photo == null) {
             message(context.getString(R.string.msg_nothing_to_export))
             return
         }
@@ -183,32 +278,33 @@ fun CanvasApp(
         scope.launch {
             try {
                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val bmp = BitmapExportHelper.createBitmapFromData(
-                    context,
-                    strokes,
-                    texts,
-                    backgroundImageUri = backgroundImageUri,
-                    outputWidth = canvasViewSize.width.coerceAtLeast(1),
-                    outputHeight = canvasViewSize.height.coerceAtLeast(1)
-                )
+                val bmp = withContext(Dispatchers.Default) {
+                    val name = photo
+                    val photoBitmap = name?.let { PhotoStore.decode(context, it) }
+                    PageRenderer.renderPage(
+                        context = context,
+                        content = content,
+                        photo = photoBitmap,
+                        photoWorldSize = photoBitmap?.let { IntSize(it.width, it.height) },
+                        maxSide = 4096,
+                        background = pageBackground
+                    )
+                }
                 val uri = bmp?.let {
                     BitmapStorageHelper.saveBitmapToCacheAndGetUri(
-                        context, it, "canvas_full_$ts.png", Bitmap.CompressFormat.PNG
+                        context, it, "canvas_page_$ts.png", Bitmap.CompressFormat.PNG
                     )
                 }
                 if (uri == null) {
                     message(context.getString(if (bmp == null) R.string.msg_nothing_to_export else R.string.msg_export_failed))
                 } else {
-                    val gson = GsonProvider.create()
-                    context.startActivity(
-                        Intent(context, CropActivity::class.java).apply {
-                            putExtra("image_uri", uri.toString())
-                            putExtra("background_image_uri", backgroundImageUri)
-                            putExtra("is_share", true)
-                            putExtra("strokes_json", gson.toJson(strokes))
-                            putExtra("texts_json", gson.toJson(texts))
-                        }
-                    )
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri(null, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, context.getString(R.string.action_share)))
                 }
             } finally {
                 sharing = false
@@ -249,31 +345,42 @@ fun CanvasApp(
                 currentTool = currentTool,
                 strokes = strokes,
                 texts = texts,
+                measurements = measurements.filterNot { it.id == editingMeasurementId },
+                pendingMeasurement = pendingMeasurement
+                    ?: measurements.firstOrNull { it.id == editingMeasurementId },
                 penWidth = penWidth,
-                currentColor = currentColor,
+                currentColor = if (currentTool == ForkTool.MEASURE) measureColor else currentColor,
                 currentPenStyle = penStyle,
                 currentShapeType = shapeType,
                 arrowWidth = arrowWidth,
                 shapeWidth = shapeWidth,
                 shapeFilled = shapeFilled,
                 eraserRadiusPx = eraserRadiusPx,
+                measureWidth = measureWidth,
+                measureLabelSizePx = with(density) { 15.dp.toPx() },
                 canvasBackground = canvasBackground,
                 fingerGesturesEnabled = fingerGestures,
-                backgroundImageUri = backgroundImageUri,
+                photoUri = photoUri,
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { canvasViewSize = it },
-                onAddStroke = { viewModel.addStroke(it) },
-                onErase = { erased, textIds ->
-                    // One undo step for the whole eraser swipe, using upstream's public API only
-                    val remaining = strokes.filterNot { it in erased }
-                    if (textIds.isEmpty()) {
-                        viewModel.setStrokes(remaining)
-                    } else {
-                        viewModel.importCanvasState(
-                            CanvasModel(remaining, texts.filterNot { it.id in textIds }, backgroundImageUri)
-                        )
-                    }
+                onPhotoLoaded = { photoSize = it },
+                onAddStroke = { editor.addStroke(it) },
+                onErase = { erased, textIds, measurementIds -> editor.erase(erased, textIds, measurementIds) },
+                onMeasure = { start, end, width, labelSize ->
+                    pendingMeasurement = Measurement.of(
+                        id = System.currentTimeMillis(),
+                        start = start,
+                        end = end,
+                        unit = defaultUnit.key,
+                        color = measureColor,
+                        width = width,
+                        labelSize = labelSize
+                    )
+                },
+                onMeasurementTap = { id ->
+                    if (id != null) editingMeasurementId = id
+                    else message(context.getString(R.string.msg_measure_hint))
                 },
                 onTextTap = { world, hitId ->
                     if (hitId != null) {
@@ -287,23 +394,23 @@ fun CanvasApp(
                     }
                 },
                 onMoveText = { id, x, y ->
-                    texts.firstOrNull { it.id == id }?.let { viewModel.updateText(it.copy(x = x, y = y)) }
+                    texts.firstOrNull { it.id == id }?.let { editor.updateText(it.copy(x = x, y = y)) }
                 },
                 onUndo = {
                     if (canUndo) {
-                        viewModel.undo()
+                        editor.undo()
                         message(context.getString(R.string.msg_undone))
                     }
                 },
                 onRedo = {
                     if (canRedo) {
-                        viewModel.redo()
+                        editor.redo()
                         message(context.getString(R.string.msg_redone))
                     }
                 },
                 onDrawingChange = { isDrawing = it },
                 onStylusButtonPressed = {
-                    currentTool = if (currentTool == ToolType.ERASER) ToolType.PEN else ToolType.ERASER
+                    currentTool = if (currentTool == ForkTool.ERASER) ForkTool.PEN else ForkTool.ERASER
                     HapticUtil.performToggleOn(haptics)
                 }
             )
@@ -332,16 +439,25 @@ fun CanvasApp(
             canRedo = canRedo,
             zoomPercent = viewport.zoomPercent,
             showZoom = viewport.isTransformed,
-            sharing = sharing,
-            hasBackgroundImage = backgroundImageUri != null,
-            onUndo = { viewModel.undo() },
-            onRedo = { viewModel.redo() },
+            sharing = sharing || importingPhoto,
+            hasPhoto = photo != null,
+            onBack = onBack,
+            onUndo = { editor.undo() },
+            onRedo = { editor.redo() },
             onResetZoom = { scope.launch { viewport.animateReset() } },
             onShare = { share() },
-            onBackgroundImage = onPickBackground,
-            onRemoveBackgroundImage = { viewModel.setBackgroundImageUri(null) },
+            onTakePhoto = { launchCamera() },
+            onPickPhoto = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onRemovePhoto = {
+                editor.setPhoto(null)
+                message(context.getString(R.string.msg_photo_removed), undoable = true)
+            },
+            onExportFile = {
+                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                exportFile.launch("canvas-$ts.canvas")
+            },
             onInvert = {
-                viewModel.invert()
+                editor.invert()
                 message(context.getString(R.string.msg_ink_inverted), undoable = true)
             },
             onClear = { showClearConfirm = true },
@@ -389,7 +505,7 @@ fun CanvasApp(
             ) {
                 ToolOptionsPanel(
                     tool = currentTool,
-                    color = currentColor,
+                    color = if (currentTool == ForkTool.MEASURE) measureColor else currentColor,
                     penStyle = penStyle,
                     penWidth = penWidth,
                     arrowWidth = arrowWidth,
@@ -398,7 +514,10 @@ fun CanvasApp(
                     shapeFilled = shapeFilled,
                     textSize = textSize,
                     eraserSize = eraserSize,
-                    onColorChange = { colorArgb = it.toArgbInt() },
+                    measureWidth = measureWidth,
+                    onColorChange = {
+                        if (currentTool == ForkTool.MEASURE) measureColorArgb = it.toArgbInt() else colorArgb = it.toArgbInt()
+                    },
                     onPenStyleChange = { penStyle = it },
                     onPenWidthChange = { penWidth = it },
                     onArrowWidthChange = { arrowWidth = it },
@@ -407,6 +526,7 @@ fun CanvasApp(
                     onShapeFilledChange = { shapeFilled = it },
                     onTextSizeChange = { textSize = it },
                     onEraserSizeChange = { eraserSize = it },
+                    onMeasureWidthChange = { measureWidth = it },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -415,11 +535,12 @@ fun CanvasApp(
 
             ToolDock(
                 currentTool = currentTool,
-                currentColor = currentColor,
+                currentColor = if (currentTool == ForkTool.MEASURE) measureColor else currentColor,
                 currentSizePx = when (currentTool) {
-                    ToolType.ARROW -> arrowWidth
-                    ToolType.SHAPE -> shapeWidth
-                    ToolType.TEXT -> textSize / 4f
+                    ForkTool.ARROW -> arrowWidth
+                    ForkTool.SHAPE -> shapeWidth
+                    ForkTool.TEXT -> textSize / 4f
+                    ForkTool.MEASURE -> measureWidth
                     else -> penWidth
                 },
                 optionsOpen = optionsOpen,
@@ -433,8 +554,8 @@ fun CanvasApp(
                     }
                 },
                 onSwatchClick = {
-                    if (currentTool == ToolType.HAND || currentTool == ToolType.ERASER) {
-                        currentTool = ToolType.PEN
+                    if (currentTool == ForkTool.HAND || currentTool == ForkTool.ERASER) {
+                        currentTool = ForkTool.PEN
                         optionsOpen = true
                     } else {
                         optionsOpen = !optionsOpen
@@ -450,15 +571,14 @@ fun CanvasApp(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             icon = { Icon(painterResource(R.drawable.rounded_cleaning_services_24), contentDescription = null) },
-            title = { Text(stringResource(R.string.clear_dialog_title)) },
-            text = { Text(stringResource(R.string.clear_dialog_message)) },
+            title = { Text(stringResource(R.string.clear_page_dialog_title)) },
+            text = { Text(stringResource(R.string.clear_page_dialog_message)) },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.clearAll()
-                        viewModel.save()
+                        editor.clearAnnotations()
                         showClearConfirm = false
-                        message(context.getString(R.string.msg_canvas_cleared), undoable = true)
+                        message(context.getString(R.string.msg_page_cleared), undoable = true)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -491,7 +611,7 @@ fun CanvasApp(
             showTextOptions = false
         },
         onDelete = {
-            selectedTextId?.let { viewModel.removeText(it) }
+            selectedTextId?.let { editor.removeText(it) }
             selectedTextId = null
             showTextOptions = false
         },
@@ -510,9 +630,9 @@ fun CanvasApp(
             val editingId = selectedTextId
             val existing = texts.firstOrNull { it.id == editingId }
             if (editingId != null && existing != null) {
-                viewModel.updateText(existing.copy(text = pendingTextValue))
+                editor.updateText(existing.copy(text = pendingTextValue))
             } else {
-                viewModel.addText(
+                editor.addText(
                     TextItem(
                         x = pendingTextPosition.x,
                         y = pendingTextPosition.y,
@@ -530,6 +650,42 @@ fun CanvasApp(
             selectedTextId = null
         }
     )
+
+    // Measure: a new line asks for its value; tapping one edits it
+    val editingMeasurement = measurements.firstOrNull { it.id == editingMeasurementId }
+    val dialogMeasurement = pendingMeasurement ?: editingMeasurement
+    if (dialogMeasurement != null) {
+        val others = measurements.filterNot { it.id == dialogMeasurement.id }
+        key(dialogMeasurement.id) {
+            MeasurementDialog(
+                isEditing = editingMeasurement != null,
+                initialLabel = dialogMeasurement.label,
+                initialValue = dialogMeasurement.value,
+                initialUnit = if (editingMeasurement != null) dialogMeasurement.measureUnit else defaultUnit,
+                estimate = { unit -> MeasureFormat.estimate(dialogMeasurement.pixelLength, unit, others) },
+                recentLabels = others.asReversed().map { it.label },
+                onConfirm = { label, value, unit ->
+                    val done = dialogMeasurement.copy(label = label, value = value, unit = unit.key)
+                    if (editingMeasurement != null) editor.updateMeasurement(done) else editor.addMeasurement(done)
+                    ForkSettings.setMeasureUnit(unit)
+                    pendingMeasurement = null
+                    editingMeasurementId = null
+                    HapticUtil.performSuccess(haptics)
+                },
+                onDelete = if (editingMeasurement != null) {
+                    {
+                        editor.removeMeasurement(editingMeasurement.id)
+                        editingMeasurementId = null
+                        message(context.getString(R.string.msg_measurement_deleted), undoable = true)
+                    }
+                } else null,
+                onDismiss = {
+                    pendingMeasurement = null
+                    editingMeasurementId = null
+                }
+            )
+        }
+    }
 }
 
 private fun Color.toArgbInt(): Int = toArgb()

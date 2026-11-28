@@ -34,6 +34,12 @@ Rules for fork work:
   keep it to a small, commented (`// fork:`) hunk and add it to the table above.
 - Use only the public API of upstream classes (`CanvasViewModel`, `SettingsRepository`, models,
   `StrokeDrawer`, `BackgroundDrawer`, `TextDrawer`, export helpers). Don't change their signatures.
+- Documents (projects, pages) are the fork's own: `ProjectDatabase` (Room, `canvas-fork-projects.db`)
+  and `filesDir/photos/`. Upstream's `CanvasViewModel` is still created by MainActivity but only
+  supplies blur and notes-role state; its single canvas (upstream DB, row id 1) is read once, on
+  first start, and copied into a "My canvas" project. Never write to upstream's canvas storage.
+- Persisted fork classes (`PageContent`, `Measurement`) are `@Keep`, give every field a default
+  (so Gson uses the no-arg constructor) and store plain numbers, not Compose value classes.
 - Don't delete upstream files that the fork no longer uses: leaving them avoids modify/delete
   conflicts. They are dead code in the fork (R8 strips them from the release).
 - Fork-only settings go in `ForkSettings` (own prefs file `canvas_fork_prefs`). Upstream settings
@@ -42,18 +48,39 @@ Rules for fork work:
 
 ### Fork packages
 
-- `fork/ForkCanvasRoot.kt`: entry point from MainActivity (theme + `CanvasApp`); owns the
-  background picker.
-- `fork/BackgroundStore.kt`: copies picked backgrounds into `filesDir/backgrounds/` so backups
-  carry them, migrates old `content://` backgrounds, removes unreferenced files once per process.
-- `fork/ForkSettings.kt`: settings as `StateFlow`s.
-- `fork/ui/CanvasApp.kt`: main screen; tool state, dialogs, wiring to the ViewModel.
+- `fork/ForkCanvasRoot.kt`: entry point from MainActivity: theme, back stack (Home → Project →
+  Page, saved across process death), startup migration/cleanup, the notes-role "new note" shortcut
+  (opens a blank page in a "Quick notes" project), saving the open page on pause.
+- `fork/projects/`: the document store.
+  - `ProjectDatabase.kt`: entities `ProjectEntity`, `PageEntity` (content JSON + photo file name),
+    DAO. Deletes are soft (`deletedAt`) for undo; `ProjectRepository.startup()` purges them.
+  - `ProjectRepository.kt`: all reads/writes; writes on one background lane in an app-wide scope.
+    One-time legacy migration (`projects_migrated_v1` in `canvas_fork_prefs`).
+  - `PageContent.kt`: `PageContent` (strokes, texts, measurements), `Measurement`, `MeasureUnit`,
+    `MeasureFormat` (parsing, formatting, length estimates), `toUpstreamModel` for `.canvas` export.
+  - `PhotoStore.kt`: imports photos (camera/picker) upright and capped at 2560 px into
+    `filesDir/photos/`; camera captures go through `cacheDir/camera/` + the FileProvider; photos no
+    page refers to are deleted at startup.
+- `fork/editor/EditorViewModel.kt`: the open page (strokes, texts, measurements, photo), undo/redo,
+  debounced save. Replaces upstream's `CanvasViewModel` for document state.
+- `fork/BackgroundStore.kt`: legacy; only used by the one-time migration to find old backgrounds.
+- `fork/ForkSettings.kt`: settings as `StateFlow`s (incl. the measurement unit).
+- `fork/ui/projects/`: `ProjectsHomeScreen` (project grid, search, pin), `ProjectScreen` (pages
+  grid + Measurements tab, add page from camera/photos/blank, import `.canvas`), `PageThumbnail`
+  (+ in-memory `ThumbnailCache`), `ProjectDialogs` (name dialog, action sheet, project tints).
+- `fork/ui/CanvasApp.kt`: the page editor; tool state, dialogs, photo replace, share, wiring to
+  `EditorViewModel`.
+- `fork/ui/PageRenderer.kt`: draws a page (photo, strokes, text, measurements) for the canvas,
+  thumbnails and the shared image; `renderPage` makes a cropped bitmap.
+- `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's `ToolType` + `MEASURE`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
   tool, two fingers pinch-zoom/pan, two/three-finger taps undo/redo, palm ignored while a stylus
-  draws, eraser swipe = one undo step.
-- `fork/ui/CanvasViewportState.kt`: zoom/pan camera (screen = world * scale + offset).
+  draws, eraser swipe = one undo step, measure tool: drag = new dimension line, tap = edit one.
+- `fork/ui/CanvasViewportState.kt`: zoom/pan camera (screen = world * scale + offset) with a
+  "home" view (a photo fitted between the toolbars) that reset-zoom returns to.
 - `fork/ui/chrome/`: `ToolDock`, `CanvasTopBar`, `ToolOptionsPanel` (style, size, palette).
-- `fork/ui/dialogs/`, `fork/ui/theme/` (`ForkTheme`, Material 3 Expressive), `fork/settings/`.
+- `fork/ui/dialogs/` (text, `MeasurementDialog`), `fork/ui/theme/` (`ForkTheme`, Material 3
+  Expressive), `fork/settings/`.
 
 ## Sync checklist (after merging upstream into my-main)
 
@@ -67,10 +94,13 @@ and port anything relevant to the fork equivalent:
 | `ui/screens/DrawingCanvasScreen.kt` (gestures, rendering, new tools) | `fork/ui/CanvasSurface.kt` |
 | `ui/components/bottomtoolbar/`, `toptoolbar/`, `panels/`, `ColorPicker.kt` | `fork/ui/chrome/` |
 | `ui/components/dialogs/` | `fork/ui/dialogs/` |
+| `CanvasViewModel.kt` document ops (strokes/texts/background, undo, invert, import) | `fork/editor/EditorViewModel.kt` |
+| `data/` canvas storage, `CanvasModel` fields, `CanvasSharingHelper` format | `fork/projects/` (`PageContent`, legacy migration, `.canvas` import/export) |
+| `ui/drawing/` (how strokes/text/backgrounds render, export helpers) | `fork/ui/PageRenderer.kt` (fork share no longer goes through `CropActivity`) |
 | `SettingsActivity.kt` (new settings) | `fork/settings/ForkSettingsActivity.kt` (+ `ForkSettings` if the key is new) |
 | `ui/theme/` | `fork/ui/theme/` |
-| `model/ToolType.kt` (new tool or shape) | `DockTools`, `toolIcon`, `toolLabel` in `ToolDock.kt`, a section in `ToolOptionsPanel.kt`, handling in `CanvasSurface.kt` |
+| `model/ToolType.kt` (new tool or shape) | `ForkTool`, `DockTools`, `toolIcon`, `toolLabel` in `ToolDock.kt`, a section in `ToolOptionsPanel.kt`, handling in `CanvasSurface.kt` |
 | `SettingsRepository.kt` (new/renamed keys) | key constants in `ForkSettings.kt` must match |
-| `CanvasViewModel.kt` (public API changes) | callers in `CanvasApp.kt` (eraser uses `setStrokes`/`importCanvasState`, text move uses `updateText`) |
+| `CanvasViewModel.kt` (blur / notes-role API changes) | callers in `CanvasApp.kt` and `ForkCanvasRoot.kt` |
 
 Then build debug and release and run the unit tests before pushing `my-main`.

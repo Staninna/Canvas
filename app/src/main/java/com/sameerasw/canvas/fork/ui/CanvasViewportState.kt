@@ -27,13 +27,38 @@ class CanvasViewportState {
     var offsetY by mutableFloatStateOf(0f)
         private set
 
-    /** True when the view is anywhere other than the home position (100%, not panned). */
+    /** Where "reset view" goes: 100% at the origin, or the photo fitted to the screen. */
+    var homeScale by mutableFloatStateOf(1f)
+        private set
+    var homeX by mutableFloatStateOf(0f)
+        private set
+    var homeY by mutableFloatStateOf(0f)
+        private set
+
+    /** True when the view is anywhere other than the home position. */
     val isTransformed: Boolean by derivedStateOf {
-        abs(scale - 1f) > 0.005f || abs(offsetX) > 0.5f || abs(offsetY) > 0.5f
+        abs(scale / homeScale - 1f) > 0.005f || abs(offsetX - homeX) > 0.5f || abs(offsetY - homeY) > 0.5f
     }
 
-    /** Zoom level as a whole percentage, for display. */
-    val zoomPercent: Int by derivedStateOf { (scale * 100f).toInt() }
+    /** Zoom level relative to home as a whole percentage, for display. */
+    val zoomPercent: Int by derivedStateOf { (scale / homeScale * 100f).toInt() }
+
+    /**
+     * Makes the view that shows [worldW] x [worldH] (a photo at the origin) whole and centered
+     * inside the screen area left free by the toolbars the new home, and jumps there.
+     */
+    fun fitHome(worldW: Float, worldH: Float, viewW: Float, viewH: Float, top: Float, bottom: Float, side: Float) {
+        if (worldW <= 0f || worldH <= 0f || viewW <= 0f || viewH <= 0f) return
+        val availW = (viewW - side * 2f).coerceAtLeast(1f)
+        val availH = (viewH - top - bottom).coerceAtLeast(1f)
+        val s = minOf(availW / worldW, availH / worldH).coerceIn(MIN_SCALE, MAX_SCALE)
+        homeScale = s
+        homeX = side + (availW - worldW * s) / 2f
+        homeY = top + (availH - worldH * s) / 2f
+        scale = homeScale
+        offsetX = homeX
+        offsetY = homeY
+    }
 
     fun toWorld(screen: Offset): Offset =
         Offset((screen.x - offsetX) / scale, (screen.y - offsetY) / scale)
@@ -60,7 +85,7 @@ class CanvasViewportState {
         offsetY = centroid.y - worldY * newScale + pan.y
     }
 
-    /** Spring back to 100% with no pan. */
+    /** Spring back to the home view. */
     suspend fun animateReset() {
         val fromScale = scale
         val fromX = offsetX
@@ -73,9 +98,9 @@ class CanvasViewportState {
                 stiffness = Spring.StiffnessMediumLow
             )
         ) { t, _ ->
-            scale = fromScale + (1f - fromScale) * t
-            offsetX = fromX * (1f - t)
-            offsetY = fromY * (1f - t)
+            scale = fromScale + (homeScale - fromScale) * t
+            offsetX = fromX + (homeX - fromX) * t
+            offsetY = fromY + (homeY - fromY) * t
         }
     }
 

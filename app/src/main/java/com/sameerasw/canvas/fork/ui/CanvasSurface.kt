@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,7 +31,6 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.core.net.toUri
 import com.sameerasw.canvas.SettingsRepository
@@ -41,12 +39,13 @@ import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
 import com.sameerasw.canvas.model.StylusPoint
-import com.sameerasw.canvas.model.ToolType
+import com.sameerasw.canvas.fork.projects.Measurement
+import com.sameerasw.canvas.fork.ui.PageRenderer.drawMeasurement
+import com.sameerasw.canvas.fork.ui.PageRenderer.drawPage
 import com.sameerasw.canvas.ui.drawing.BackgroundDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawScribbleStroke
-import com.sameerasw.canvas.ui.drawing.TextDrawer.drawStringWithFont
 import com.sameerasw.canvas.utils.HapticUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -92,14 +91,17 @@ private const val MULTI_FINGER_TAP_TIMEOUT_MS = 300L
  * - a second finger landing while a finger stroke is in progress cancels that stroke and zooms
  *   instead; while drawing with a stylus, extra touches (a resting palm) are ignored
  * - text tool: tap to add or edit text, drag a text item to move it, drag elsewhere to pan
+ * - measure tool: drag to draw a dimension line, tap one to edit it
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun CanvasSurface(
     viewport: CanvasViewportState,
-    currentTool: ToolType,
+    currentTool: ForkTool,
     strokes: List<DrawStroke>,
     texts: List<TextItem>,
+    measurements: List<Measurement>,
+    pendingMeasurement: Measurement?,
     penWidth: Float,
     currentColor: Color,
     currentPenStyle: PenStyle,
@@ -108,12 +110,17 @@ fun CanvasSurface(
     shapeWidth: Float,
     shapeFilled: Boolean,
     eraserRadiusPx: Float,
+    measureWidth: Float,
+    measureLabelSizePx: Float,
     canvasBackground: SettingsRepository.CanvasBackgroundType,
     fingerGesturesEnabled: Boolean,
-    backgroundImageUri: String?,
+    photoUri: String?,
     modifier: Modifier = Modifier,
+    onPhotoLoaded: (IntSize?) -> Unit,
     onAddStroke: (DrawStroke) -> Unit,
-    onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>) -> Unit,
+    onErase: (strokes: Set<DrawStroke>, textIds: Set<Long>, measurementIds: Set<Long>) -> Unit,
+    onMeasure: (start: Offset, end: Offset, width: Float, labelSize: Float) -> Unit,
+    onMeasurementTap: (id: Long?) -> Unit,
     onTextTap: (world: Offset, hitTextId: Long?) -> Unit,
     onMoveText: (id: Long, x: Float, y: Float) -> Unit,
     onUndo: () -> Unit,
@@ -136,6 +143,12 @@ fun CanvasSurface(
     val shapeFilledNow by rememberUpdatedState(shapeFilled)
     val eraserRadius by rememberUpdatedState(eraserRadiusPx)
     val textsNow by rememberUpdatedState(texts)
+    val measurementsNow by rememberUpdatedState(measurements)
+    val measureWidthNow by rememberUpdatedState(measureWidth)
+    val measureLabelNow by rememberUpdatedState(measureLabelSizePx)
+    val measure by rememberUpdatedState(onMeasure)
+    val measurementTap by rememberUpdatedState(onMeasurementTap)
+    val photoLoaded by rememberUpdatedState(onPhotoLoaded)
     val fingerGestures by rememberUpdatedState(fingerGesturesEnabled)
     val addStroke by rememberUpdatedState(onAddStroke)
     val strokesNow by rememberUpdatedState(strokes)
@@ -151,7 +164,7 @@ fun CanvasSurface(
     val currentStroke = remember { mutableStateListOf<Offset>() }
     val currentStylusPoints = remember { mutableStateListOf<StylusPoint>() }
     var strokeIsStylus by remember { mutableStateOf(false) }
-    var activeTool by remember { mutableStateOf<ToolType?>(null) }
+    var activeTool by remember { mutableStateOf<ForkTool?>(null) }
     var eraserCursor by remember { mutableStateOf<Offset?>(null) }
     var draggingTextId by remember { mutableStateOf<Long?>(null) }
     var textDragDelta by remember { mutableStateOf(Offset.Zero) }
@@ -159,21 +172,28 @@ fun CanvasSurface(
     // Erased during the current gesture: hidden right away, removed in one undo step at the end
     var erasedStrokes by remember { mutableStateOf<List<DrawStroke>>(emptyList()) }
     var erasedTextIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var erasedMeasurementIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    // Background image
-    var bgImage by remember(backgroundImageUri) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(backgroundImageUri) {
-        val uriString = backgroundImageUri ?: run { bgImage = null; return@LaunchedEffect }
+    // The page's photo, drawn at its pixel size at the world origin
+    var photo by remember(photoUri) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(photoUri) {
+        val uriString = photoUri ?: run { photo = null; photoLoaded(null); return@LaunchedEffect }
         try {
-            bgImage = withContext(Dispatchers.IO) {
+            photo = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uriString.toUri())?.use {
                     android.graphics.BitmapFactory.decodeStream(it)
                 }?.asImageBitmap()
             }
         } catch (e: Exception) {
-            android.util.Log.e("CanvasSurface", "Error loading background image", e)
+            android.util.Log.e("CanvasSurface", "Error loading photo", e)
+        } catch (e: OutOfMemoryError) {
+            android.util.Log.e("CanvasSurface", "Photo too large", e)
         }
+        photoLoaded(photo?.let { IntSize(it.width, it.height) })
     }
+
+    fun hitMeasurement(world: Offset, threshold: Float): Measurement? =
+        measurementsNow.lastOrNull { PageRenderer.hitsMeasurement(it, world, threshold) }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
         textsNow.lastOrNull { TextBounds.of(context, it).inflate(slop).contains(world) }
@@ -219,7 +239,7 @@ fun CanvasSurface(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val isStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
                     val effectiveTool = when {
-                        down.type == PointerType.Eraser || stylusButtonDown.value -> ToolType.ERASER
+                        down.type == PointerType.Eraser || stylusButtonDown.value -> ForkTool.ERASER
                         else -> tool
                     }
                     val downWorld = viewport.toWorld(down.position)
@@ -234,7 +254,7 @@ fun CanvasSurface(
                     var speed = 0f
                     var lastSpeedTime = startTime
                     var lastSpeedPos = down.position
-                    val textHit = if (effectiveTool == ToolType.TEXT) {
+                    val textHit = if (effectiveTool == ForkTool.TEXT) {
                         hitText(downWorld, slop / viewport.scale)
                     } else null
 
@@ -248,19 +268,27 @@ fun CanvasSurface(
                         val hitTexts = textsNow.filter {
                             it.id !in erasedTextIds && TextBounds.of(context, it).inflate(threshold).contains(world)
                         }.map { it.id }
+                        val hitMeasurements = measurementsNow.filter {
+                            it.id !in erasedMeasurementIds &&
+                                PageRenderer.distanceToSegment(world, it.start, it.end) < threshold + it.width
+                        }.map { it.id }
                         if (hitStrokes.isNotEmpty()) erasedStrokes = erasedStrokes + hitStrokes
                         if (hitTexts.isNotEmpty()) erasedTextIds = erasedTextIds + hitTexts
-                        if (hitStrokes.isNotEmpty() || hitTexts.isNotEmpty()) HapticUtil.performFadeOut(haptics)
+                        if (hitMeasurements.isNotEmpty()) erasedMeasurementIds = erasedMeasurementIds + hitMeasurements
+                        if (hitStrokes.isNotEmpty() || hitTexts.isNotEmpty() || hitMeasurements.isNotEmpty()) {
+                            HapticUtil.performFadeOut(haptics)
+                        }
                     }
 
                     fun commitErase() {
-                        if (erasedStrokes.isNotEmpty() || erasedTextIds.isNotEmpty()) {
+                        if (erasedStrokes.isNotEmpty() || erasedTextIds.isNotEmpty() || erasedMeasurementIds.isNotEmpty()) {
                             val ids = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DrawStroke, Boolean>())
                             ids.addAll(erasedStrokes)
-                            erase(ids, erasedTextIds)
+                            erase(ids, erasedTextIds, erasedMeasurementIds)
                         }
                         erasedStrokes = emptyList()
                         erasedTextIds = emptySet()
+                        erasedMeasurementIds = emptySet()
                     }
 
                     fun addPoint(change: PointerInputChange, position: Offset) {
@@ -286,7 +314,7 @@ fun CanvasSurface(
                         val moved = travel > slop
                         val color = strokeColor
                         when (activeTool) {
-                            ToolType.PEN -> {
+                            ForkTool.PEN -> {
                                 val pts = if (moved && points.size >= 2) points else
                                     listOf(downWorld, Offset(downWorld.x + 0.5f, downWorld.y + 0.5f))
                                 addStroke(
@@ -302,7 +330,7 @@ fun CanvasSurface(
                                 if (!moved) HapticUtil.performClick(haptics)
                             }
 
-                            ToolType.ARROW -> if (moved && points.size >= 2) {
+                            ForkTool.ARROW -> if (moved && points.size >= 2) {
                                 addStroke(
                                     DrawStroke(
                                         listOf(points.first(), points.last()),
@@ -316,7 +344,7 @@ fun CanvasSurface(
                                 )
                             }
 
-                            ToolType.SHAPE -> if (moved && points.size >= 2) {
+                            ForkTool.SHAPE -> if (moved && points.size >= 2) {
                                 addStroke(
                                     DrawStroke(
                                         listOf(points.first(), points.last()),
@@ -331,7 +359,21 @@ fun CanvasSurface(
                                 )
                             }
 
-                            ToolType.ERASER -> commitErase()
+                            ForkTool.MEASURE -> {
+                                val a = points.firstOrNull() ?: downWorld
+                                val b = points.lastOrNull() ?: downWorld
+                                val longEnough = hypot(b.x - a.x, b.y - a.y) * viewport.scale > slop * 2
+                                if (moved && longEnough) {
+                                    measure(a, b, measureWidthNow / viewport.scale, measureLabelNow / viewport.scale)
+                                    HapticUtil.performToggleOn(haptics)
+                                } else {
+                                    val hit = hitMeasurement(downWorld, slop * 1.5f / viewport.scale)
+                                    measurementTap(hit?.id)
+                                    HapticUtil.performClick(haptics)
+                                }
+                            }
+
+                            ForkTool.ERASER -> commitErase()
 
                             else -> {}
                         }
@@ -339,8 +381,8 @@ fun CanvasSurface(
                     }
 
                     var mode = when (effectiveTool) {
-                        ToolType.HAND -> GestureMode.PAN
-                        ToolType.TEXT -> GestureMode.TEXT_PENDING
+                        ForkTool.HAND -> GestureMode.PAN
+                        ForkTool.TEXT -> GestureMode.TEXT_PENDING
                         else -> GestureMode.DRAW
                     }
 
@@ -349,7 +391,7 @@ fun CanvasSurface(
                         activeTool = effectiveTool
                         strokeIsStylus = isStylus
                         addPoint(down, down.position)
-                        if (effectiveTool == ToolType.ERASER) eraseAt(down.position)
+                        if (effectiveTool == ForkTool.ERASER) eraseAt(down.position)
                         down.consume()
                     }
 
@@ -367,6 +409,7 @@ fun CanvasSurface(
                             if (mode == GestureMode.DRAW) {
                                 erasedStrokes = emptyList()
                                 erasedTextIds = emptySet()
+                                erasedMeasurementIds = emptySet()
                                 clearStroke()
                                 hapticJob?.cancel()
                                 if (drawingNotified) drawingChange(false)
@@ -438,7 +481,7 @@ fun CanvasSurface(
                                         drawingNotified = true
                                         drawingChange(true)
                                     }
-                                    if (activeTool == ToolType.ERASER) eraseAt(c.position)
+                                    if (activeTool == ForkTool.ERASER) eraseAt(c.position)
 
                                     // Speed-dependent texture haptics while inking
                                     val dt = (c.uptimeMillis - lastSpeedTime).coerceAtLeast(1L)
@@ -446,7 +489,7 @@ fun CanvasSurface(
                                     speed = speed * 0.6f + (dist / dt * 1000f) * 0.4f
                                     lastSpeedTime = c.uptimeMillis
                                     lastSpeedPos = c.position
-                                    if (activeTool == ToolType.PEN && hapticJob == null && drawingNotified) {
+                                    if (activeTool == ForkTool.PEN && hapticJob == null && drawingNotified) {
                                         hapticJob = scope.launch {
                                             while (isActive) {
                                                 val sp = speed
@@ -525,68 +568,32 @@ fun CanvasSurface(
             offsetY
         )
 
-        bgImage?.let { imageBitmap ->
-            drawImage(
-                image = imageBitmap,
-                dstOffset = IntOffset(offsetX.toInt(), offsetY.toInt()),
-                dstSize = IntSize(
-                    (imageBitmap.width * scale).toInt(),
-                    (imageBitmap.height * scale).toInt()
-                )
-            )
-        }
-
         fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
 
         val hidden = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DrawStroke, Boolean>())
         hidden.addAll(erasedStrokes)
-        strokes.forEach { stroke ->
-            if (stroke in hidden) return@forEach
-            val screenPoints = stroke.points.map(::screen)
-            when {
-                stroke.isArrow && screenPoints.size >= 2 -> with(StrokeDrawer) {
-                    drawArrow(screenPoints.first(), screenPoints.last(), stroke.color, stroke.width * scale)
-                }
+        drawPage(
+            context = context,
+            strokes = strokes,
+            texts = texts,
+            measurements = measurements,
+            photo = photo,
+            scale = scale,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            hiddenStrokes = hidden,
+            hiddenTextIds = erasedTextIds,
+            hiddenMeasurementIds = erasedMeasurementIds,
+            draggingTextId = draggingTextId,
+            textDragDelta = textDragDelta
+        )
 
-                stroke.shapeType != null && screenPoints.size >= 2 -> with(StrokeDrawer) {
-                    drawShape(
-                        screenPoints.first(),
-                        screenPoints.last(),
-                        stroke.shapeType,
-                        stroke.color,
-                        stroke.width * scale,
-                        stroke.isFilled
-                    )
-                }
-
-                stroke.isFromStylus && stroke.stylusPoints != null && stroke.stylusPoints.size >= 2 -> {
-                    drawPressureSensitiveStroke(
-                        stroke.stylusPoints.map { it.copy(offset = screen(it.offset)) },
-                        stroke.color,
-                        stroke.width * scale,
-                        stroke.style
-                    )
-                }
-
-                screenPoints.size >= 2 -> drawScribbleStroke(
-                    screenPoints,
-                    stroke.color,
-                    stroke.width * scale,
-                    stroke.style
-                )
-            }
-        }
-
-        texts.forEach { t ->
-            if (t.id in erasedTextIds) return@forEach
-            val delta = if (t.id == draggingTextId) textDragDelta else Offset.Zero
-            val pos = screen(Offset(t.x + delta.x, t.y + delta.y))
-            drawStringWithFont(context, t.text, pos.x, pos.y, t.size * scale, t.color.toArgb())
-        }
+        // A measurement waiting for its value in the dialog
+        pendingMeasurement?.let { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale) }
 
         // Live preview of the stroke being drawn
         when (activeTool) {
-            ToolType.PEN -> if (currentStroke.size >= 2) {
+            ForkTool.PEN -> if (currentStroke.size >= 2) {
                 if (strokeIsStylus && currentStylusPoints.size >= 2) {
                     drawPressureSensitiveStroke(
                         currentStylusPoints.map { it.copy(offset = screen(it.offset)) },
@@ -604,7 +611,7 @@ fun CanvasSurface(
                 }
             }
 
-            ToolType.ARROW -> if (currentStroke.size >= 2) with(StrokeDrawer) {
+            ForkTool.ARROW -> if (currentStroke.size >= 2) with(StrokeDrawer) {
                 drawArrow(
                     screen(currentStroke.first()),
                     screen(currentStroke.last()),
@@ -613,7 +620,7 @@ fun CanvasSurface(
                 )
             }
 
-            ToolType.SHAPE -> if (currentStroke.size >= 2) with(StrokeDrawer) {
+            ForkTool.SHAPE -> if (currentStroke.size >= 2) with(StrokeDrawer) {
                 drawShape(
                     screen(currentStroke.first()),
                     screen(currentStroke.last()),
@@ -621,6 +628,18 @@ fun CanvasSurface(
                     currentColor,
                     shapeWidth * scale,
                     shapeFilled
+                )
+            }
+
+            ForkTool.MEASURE -> if (currentStroke.size >= 2) {
+                val a = currentStroke.first()
+                val b = currentStroke.last()
+                drawMeasurement(
+                    context,
+                    Measurement.of(0L, a, b, color = currentColor, width = measureWidth / scale, labelSize = measureLabelSizePx / scale),
+                    screen(a),
+                    screen(b),
+                    scale
                 )
             }
 
