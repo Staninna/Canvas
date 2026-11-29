@@ -47,12 +47,14 @@ import androidx.compose.ui.unit.dp
 import com.sameerasw.canvas.R
 import com.sameerasw.canvas.fork.ui.ForkTool
 
-/** Tools in dock order. */
+/**
+ * Tools in dock order. The shape tool is left out (not used); shapes already on a page still
+ * draw and can be selected, moved and edited with Select and move.
+ */
 val DockTools = listOf(
     ForkTool.HAND,
     ForkTool.PEN,
     ForkTool.LINE,
-    ForkTool.SHAPE,
     ForkTool.TEXT,
     ForkTool.MEASURE,
     ForkTool.ERASER,

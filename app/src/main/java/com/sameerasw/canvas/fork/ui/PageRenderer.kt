@@ -138,9 +138,11 @@ object PageRenderer {
      * background (see [TextLook]).
      */
     fun DrawScope.drawText(context: Context, t: TextItem, look: TextLook, origin: Offset, scale: Float) {
-        if (t.text.isBlank()) return
-        val size = (if (t.size <= 0f) 16f else t.size) * scale
-        if (size < 1f) return
+        if (t.text.isBlank() || scale <= 0f) return
+        // Laid out once at its page size and drawn through the zoom, so it scales smoothly
+        // instead of being re-measured (and snapping to another pixel size) at every zoom step
+        val size = if (t.size <= 0f) 16f else t.size
+        if (size * scale < 1f) return
         val l = TextBounds.layout(context, t.text, size, look)
         val color = t.color
         val tone = if (color.luminance() > 0.5f) Color.Black else Color.White
@@ -149,6 +151,7 @@ object PageRenderer {
             nc.save()
             nc.translate(origin.x, origin.y)
             if (look.angle != 0f) nc.rotate(look.angle)
+            nc.scale(scale, scale)
             if (look.background == TextLook.BG_BOX) {
                 val box = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = tone.copy(alpha = 0.88f).toArgb() }
                 val r = size * 0.28f
@@ -156,7 +159,7 @@ object PageRenderer {
                 val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     this.color = color.copy(alpha = color.alpha * 0.35f).toArgb()
                     style = Paint.Style.STROKE
-                    strokeWidth = max(1f, size * 0.04f)
+                    strokeWidth = max(1f / scale, size * 0.04f)
                 }
                 nc.drawRoundRect(-l.padX, -l.padY, l.width + l.padX, l.height + l.padY, r, r, edge)
             }
@@ -232,8 +235,10 @@ object PageRenderer {
 
     /** Paint for a measurement label at [textSize] pixels. */
     private fun labelPaint(context: Context, textSize: Float, color: Color): Paint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Linear, unhinted metrics so labels grow and shrink smoothly while zooming
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = labelTypeface(context)
+            hinting = Paint.HINTING_OFF
             this.textSize = textSize
             this.color = (if (color.luminance() > 0.5f) Color.Black else Color.White).toArgb()
         }

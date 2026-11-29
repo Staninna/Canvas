@@ -4,7 +4,8 @@ import androidx.annotation.Keep
 
 /**
  * How a text item looks beyond upstream's [com.sameerasw.canvas.data.TextItem] (position, size,
- * colour): its turn, weight, line alignment and background. Kept by text id in
+ * colour): its turn, font, style (bold, italic, underline, strike-through), line alignment and
+ * background. Kept by text id in
  * [PageContent.textLooks]; a text with no entry is the plain default.
  */
 @Keep
@@ -15,14 +16,23 @@ data class TextLook(
     /** How lines line up when there are several: [ALIGN_START], [ALIGN_CENTER] or [ALIGN_END]. */
     val align: String = ALIGN_START,
     /** [BG_NONE], [BG_OUTLINE] (a soft edge in the opposite tone) or [BG_BOX] (a filled label). */
-    val background: String = BG_NONE
+    val background: String = BG_NONE,
+    /** [FONT_HAND] (upstream's hand-written font), [FONT_SANS], [FONT_SERIF] or [FONT_MONO]. */
+    val font: String = FONT_HAND,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false
 ) {
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
     fun sanitized(): TextLook = TextLook(
         angle = if (angle.isFinite()) normalize(angle) else 0f,
         bold = bold,
         align = align?.takeIf { it in ALIGNS } ?: ALIGN_START,
-        background = background?.takeIf { it in BACKGROUNDS } ?: BG_NONE
+        background = background?.takeIf { it in BACKGROUNDS } ?: BG_NONE,
+        font = font?.takeIf { it in FONTS } ?: FONT_HAND,
+        italic = italic,
+        underline = underline,
+        strike = strike
     )
 
     val isPlain: Boolean get() = this == TextLook()
@@ -34,6 +44,11 @@ data class TextLook(
         const val BG_NONE = "none"
         const val BG_OUTLINE = "outline"
         const val BG_BOX = "box"
+        const val FONT_HAND = "hand"
+        const val FONT_SANS = "sans"
+        const val FONT_SERIF = "serif"
+        const val FONT_MONO = "mono"
+        val FONTS = listOf(FONT_HAND, FONT_SANS, FONT_SERIF, FONT_MONO)
         val ALIGNS = listOf(ALIGN_START, ALIGN_CENTER, ALIGN_END)
         val BACKGROUNDS = listOf(BG_NONE, BG_OUTLINE, BG_BOX)
 

@@ -277,4 +277,13 @@
     <string name="text_align_start">Align left</string>
     <string name="text_align_center">Center</string>
     <string name="text_align_end">Align right</string>
+    <string name="text_font_hand">Hand</string>
+    <string name="text_font_sans">Sans</string>
+    <string name="text_font_serif">Serif</string>
+    <string name="text_font_mono">Mono</string>
+    <string name="text_italic">Italic</string>
+    <string name="text_underline">Underline</string>
+    <string name="text_strike">Strike through</string>
+    <string name="text_size">Size</string>
+    <string name="text_align_cycle">Line alignment: %1$s</string>
 </resources>

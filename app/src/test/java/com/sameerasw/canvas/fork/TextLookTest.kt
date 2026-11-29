@@ -65,11 +65,22 @@ class TextLookTest {
         // Broken values fall back, and looks of texts that are gone are dropped
         val broken = gson.fromJson(
             """{"texts":[{"id":7,"x":1,"y":1,"text":"t","size":20}],
-               "textLooks":{"7":{"angle":5,"align":"middle","background":null},"8":{"bold":true},"9":null}}""",
+               "textLooks":{"7":{"angle":5,"align":"middle","background":null,"font":"comic"},"8":{"bold":true},"9":null}}""",
             PageContent::class.java
         ).sanitized()
         assertEquals(TextLook(angle = 5f), broken.textLook(7))
         assertEquals(setOf("7"), broken.textLooks.keys)
+    }
+
+    @Test
+    fun fontsAndStylesSurviveSaving() {
+        val look = TextLook(font = TextLook.FONT_SERIF, italic = true, underline = true, strike = true, bold = true)
+        val styled = page.withTextLook(7, look)
+        val gson = GsonProvider.create()
+        assertEquals(look, gson.fromJson(gson.toJson(styled), PageContent::class.java).sanitized().textLook(7))
+        // Looks saved before fonts existed read as the hand-written font, no extra styles
+        val older = gson.fromJson("""{"angle":12,"bold":true}""", TextLook::class.java).sanitized()
+        assertEquals(TextLook(angle = 12f, bold = true), older)
     }
 
     @Test

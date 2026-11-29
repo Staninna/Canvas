@@ -105,11 +105,17 @@ Rules for fork work:
   things go; `canAddToActive()` refuses (and bumps `drawBlocked`, shown as a message) when it is
   hidden or locked. UI: `fork/ui/chrome/LayersSheet.kt`, opened from the top bar.
 - `fork/projects/TextLook.kt`: what upstream's `TextItem` can't hold: a text's turn (around its
-  top-left x, y), bold, line alignment and background (none / outline / label box), in
+  top-left x, y), font (hand-written / sans / serif / mono), bold, italic, underline,
+  strike-through, line alignment and background (none / outline / label box), in
   `PageContent.textLooks` by text id (plain texts have no entry; the editor keeps it in
   `LayerMeta`, so it is part of undo). Text is drawn by the fork (`PageRenderer.drawText`, several
-  lines allowed), not upstream's `TextDrawer`; `TextBounds` gives its turned box for hit-testing,
-  the selection frame and share bounds. `.canvas` export splits lines into separate texts and
+  lines allowed), not upstream's `TextDrawer`: laid out once at its page size with linear,
+  unhinted metrics and drawn through a scaled canvas, so it zooms smoothly (re-measuring at
+  `size * scale` snaps to pixel sizes and makes text jump while zooming; measurement labels use
+  the same linear paint). Bold/italic are drawn by the paint so every font has them. `TextBounds`
+  gives its turned box for hit-testing, the selection frame and share bounds. Text sizes in the
+  UI (tool slider, text dialog) are how big it looks on screen at the current zoom (dp); the
+  page stores `dp * density / viewport.scale`. `.canvas` export splits lines into separate texts and
   drops the look.
 - `fork/projects/Items.kt`: `ItemRef`, `Similarity` (move/scale/turn), `transformItem` (a level
   rectangle/triangle that gets turned becomes a `RotatedShape`), `removeItem`, `duplicateItem`,
@@ -117,7 +123,8 @@ Rules for fork work:
 - `fork/ui/chrome/SelectionBar.kt`: the actions bar for the selected item (edit, colour,
   duplicate, delete, done).
 - `fork/ui/ForkTool.kt`: the fork's tool enum (upstream's tools, ARROW replaced by `LINE`, +
-  `MEASURE`). Lines are `Measurement`s with `kind = "line"` (optional label, optional arrowhead,
+  `MEASURE`). `SHAPE` is not in `DockTools` (the user doesn't use it); its code stays so shapes
+  already on pages draw, select and move. Lines are `Measurement`s with `kind = "line"` (optional label, optional arrowhead,
   no value, never listed as measurements); the line and measure tools share grabbing, end dots
   and end snapping (`snapTarget`).
 - `fork/ui/CanvasSurface.kt`: drawing surface. One gesture detector: one finger/stylus uses the
@@ -126,8 +133,8 @@ Rules for fork work:
   move tool: drag = pan, tap a photo = select it, drag it / its corner = move / resize it;
   measure tool: drag an end dot / the line = move that end / the whole measurement;
   select tool (hand): tap any item (`ItemRef`: stroke, text, measurement, turned shape, photo) to
-  select it, drag inside its box / a corner / the turn handle = move / resize / turn (text and
-  photos don't turn). Selection lives in `EditorViewModel` (cleared by edits, undo, redo). Two fingers
+  select it, drag inside its box / a corner / the turn handle = move / resize / turn (photos
+  don't turn). Selection lives in `EditorViewModel` (cleared by edits, undo, redo). Two fingers
   also twist to turn the canvas (snaps to quarter turns); the page is drawn inside the turned
   frame, rectangles/triangles drawn while turned become `RotatedShape`s.
 - `fork/ui/CanvasViewportState.kt`: zoom/pan/turn camera

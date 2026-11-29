@@ -111,10 +111,14 @@ import kotlinx.coroutines.withContext
 import com.sameerasw.canvas.ui.components.NotesRolePanel
 import com.sameerasw.canvas.fork.ui.chrome.CanvasTopBar
 import com.sameerasw.canvas.fork.ui.chrome.SelectionBar
+import com.sameerasw.canvas.fork.ui.chrome.DockTools
 import com.sameerasw.canvas.fork.ui.chrome.ToolDock
+import com.sameerasw.canvas.fork.ui.chrome.TEXT_MAX
+import com.sameerasw.canvas.fork.ui.chrome.TEXT_MIN
 import com.sameerasw.canvas.fork.ui.chrome.ToolOptionsPanel
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextInputDialog
 import com.sameerasw.canvas.fork.projects.TextLook
+import com.sameerasw.canvas.util.GsonProvider
 import com.sameerasw.canvas.fork.projects.textLook
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextOptionsDialog
 import com.sameerasw.canvas.ui.components.sheets.AboutBottomSheet
@@ -193,6 +197,8 @@ fun CanvasApp(
     // Tools (survive rotation)
     val dark = isAppInDarkTheme()
     var currentTool by rememberSaveable { mutableStateOf(if (images.isNotEmpty()) ForkTool.MEASURE else ForkTool.PEN) }
+    // A tool that is no longer in the dock (restored from an older session) falls back to the pen
+    if (currentTool !in DockTools) currentTool = ForkTool.PEN
     var colorArgb by rememberSaveable { mutableStateOf(if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()) }
     val currentColor = Color(colorArgb)
     var penStyle by rememberSaveable { mutableStateOf(PenStyle.NORMAL) }
@@ -203,7 +209,8 @@ fun CanvasApp(
     var shapeType by rememberSaveable { mutableStateOf(ShapeType.RECTANGLE) }
     var shapeWidth by rememberSaveable { mutableFloatStateOf(5f) }
     var shapeFilled by rememberSaveable { mutableStateOf(false) }
-    var textSize by rememberSaveable { mutableFloatStateOf(48f) }
+    // How big new text looks on screen when added (dp at the current zoom)
+    var textSize by rememberSaveable { mutableFloatStateOf(32f) }
     var eraserSize by rememberSaveable { mutableFloatStateOf(24f) }
     var measureWidth by rememberSaveable { mutableFloatStateOf(3f) }
     // Measurements default to a bold red that reads on fabric and paper alike
@@ -227,10 +234,15 @@ fun CanvasApp(
     var pendingTextPosition by remember { mutableStateOf(Offset.Zero) }
     var pendingTextValue by remember { mutableStateOf("") }
     var pendingTextLook by remember { mutableStateOf(TextLook()) }
-    // New text takes the weight, alignment and background used last
-    var lastTextBold by rememberSaveable { mutableStateOf(false) }
-    var lastTextAlign by rememberSaveable { mutableStateOf(TextLook.ALIGN_START) }
-    var lastTextBackground by rememberSaveable { mutableStateOf(TextLook.BG_NONE) }
+    // The size in the text dialog, as it looks on screen now (dp); only a moved slider resizes
+    var pendingTextSizeDp by remember { mutableFloatStateOf(32f) }
+    var pendingTextSizeChanged by remember { mutableStateOf(false) }
+    // New text takes the font and style used last (kept as JSON so it survives a restart)
+    var lastTextLookJson by rememberSaveable { mutableStateOf("") }
+    fun lastTextLook(): TextLook = runCatching {
+        GsonProvider.create().fromJson(lastTextLookJson, TextLook::class.java)?.sanitized()
+    }.getOrNull() ?: TextLook()
+    fun onScreenDp(pageSize: Float) = pageSize * viewport.scale / density.density
     var selectedTextId by remember { mutableStateOf<Long?>(null) }
     var canvasViewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var fittedTo by remember { mutableStateOf<Set<Long>?>(null) }
@@ -511,12 +523,9 @@ fun CanvasApp(
                         pendingTextPosition = world
                         pendingTextValue = ""
                         // Upright on screen, even on a turned canvas
-                        pendingTextLook = TextLook(
-                            angle = -viewport.rotation,
-                            bold = lastTextBold,
-                            align = lastTextAlign,
-                            background = lastTextBackground
-                        ).sanitized()
+                        pendingTextLook = lastTextLook().copy(angle = -viewport.rotation).sanitized()
+                        pendingTextSizeDp = textSize
+                        pendingTextSizeChanged = false
                         showTextDialog = true
                     }
                 },
@@ -698,6 +707,8 @@ fun CanvasApp(
                                 selectedTextId = t.id
                                 pendingTextValue = t.text
                                 pendingTextLook = pageContent.textLook(t.id)
+                                pendingTextSizeDp = onScreenDp(t.size)
+                                pendingTextSizeChanged = false
                                 pendingTextPosition = Offset(t.x, t.y)
                                 showTextDialog = true
                             }
@@ -836,6 +847,8 @@ fun CanvasApp(
             texts.firstOrNull { it.id == selectedTextId }?.let { hit ->
                 pendingTextValue = hit.text
                 pendingTextLook = pageContent.textLook(hit.id)
+                pendingTextSizeDp = onScreenDp(hit.size)
+                pendingTextSizeChanged = false
                 pendingTextPosition = Offset(hit.x, hit.y)
                 showTextDialog = true
             }
@@ -857,32 +870,39 @@ fun CanvasApp(
         isEditing = selectedTextId != null,
         currentValue = pendingTextValue,
         look = pendingTextLook,
+        sizeDp = pendingTextSizeDp,
         onValueChange = { pendingTextValue = it },
         onLookChange = { pendingTextLook = it },
+        onSizeChange = {
+            pendingTextSizeDp = it
+            pendingTextSizeChanged = true
+        },
         onConfirm = {
             val editingId = selectedTextId
             val existing = texts.firstOrNull { it.id == editingId }
             // Trailing empty lines would only grow the box
             val value = pendingTextValue.trimEnd()
             val look = pendingTextLook
-            lastTextBold = look.bold
-            lastTextAlign = look.align
-            lastTextBackground = look.background
+            lastTextLookJson = GsonProvider.create().toJson(look.copy(angle = 0f))
+            val pageSize = pendingTextSizeDp * density.density / viewport.scale.coerceAtLeast(0.0001f)
             if (editingId != null && existing != null) {
+                val size = if (pendingTextSizeChanged) pageSize else existing.size
                 // Editing from the selection bar keeps the text selected
-                editor.updateText(existing.copy(text = value), look, keepSelection = selection == ItemRef.Text(editingId))
+                editor.updateText(existing.copy(text = value, size = size), look, keepSelection = selection == ItemRef.Text(editingId))
             } else {
                 editor.addText(
                     TextItem(
                         x = pendingTextPosition.x,
                         y = pendingTextPosition.y,
                         text = value,
-                        size = textSize,
+                        size = pageSize,
                         color = currentColor
                     ),
                     look
                 )
             }
+            // The next new text starts at this size
+            textSize = pendingTextSizeDp.coerceIn(TEXT_MIN, TEXT_MAX)
             showTextDialog = false
             selectedTextId = null
         },

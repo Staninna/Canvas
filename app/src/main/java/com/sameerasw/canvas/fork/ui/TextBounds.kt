@@ -19,17 +19,28 @@ import kotlin.math.sin
  */
 object TextBounds {
     @Volatile
-    private var font: Typeface? = null
+    private var hand: Typeface? = null
+    @Volatile
+    private var sans: Typeface? = null
     @Volatile
     private var loaded = false
 
-    /** Upstream's text font (a hand-written face with no bold weight of its own). */
-    private fun typeface(context: Context): Typeface? {
+    /**
+     * The typeface for [TextLook.font]: upstream's hand-written font, the app's sans, or the
+     * system serif / monospace. Weight and slant are added on the paint, so every font gets them.
+     */
+    fun typeface(context: Context, font: String): Typeface {
         if (!loaded) {
-            font = try { ResourcesCompat.getFont(context, R.font.font) } catch (_: Exception) { null }
+            hand = try { ResourcesCompat.getFont(context, R.font.font) } catch (_: Exception) { null }
+            sans = try { ResourcesCompat.getFont(context, R.font.google_sans_flex) } catch (_: Exception) { null }
             loaded = true
         }
-        return font
+        return when (font) {
+            TextLook.FONT_SANS -> sans ?: Typeface.SANS_SERIF
+            TextLook.FONT_SERIF -> Typeface.SERIF
+            TextLook.FONT_MONO -> Typeface.MONOSPACE
+            else -> hand ?: Typeface.DEFAULT
+        }
     }
 
     /** Lines laid out at a text size (page units for geometry, pixels for drawing). */
@@ -56,15 +67,23 @@ object TextBounds {
 
     fun layout(context: Context, text: String, size: Float, look: TextLook): Layout {
         val textSize = if (size <= 0f) 16f else size
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Linear, unhinted metrics: the text keeps exactly its shape at every zoom instead of
+        // snapping to whole pixel sizes (which made it jump while zooming)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             this.textSize = textSize
-            typeface(context)?.let { typeface = it }
-            // The font has no bold weight: thicken the strokes instead
+            typeface = typeface(context, look.font)
+            hinting = Paint.HINTING_OFF
+            // Bold and italic are drawn by the paint, so fonts without those faces get them too
             isFakeBoldText = look.bold
+            textSkewX = if (look.italic) ITALIC_SKEW else 0f
+            isUnderlineText = look.underline
+            isStrikeThruText = look.strike
         }
         val fm = paint.fontMetrics
         val lines = text.split('\n')
-        val widths = lines.map { paint.measureText(it) }
+        // A slanted line leans past its last letter
+        val lean = if (look.italic) -ITALIC_SKEW * -fm.ascent else 0f
+        val widths = lines.map { if (it.isEmpty()) 0f else paint.measureText(it) + lean }
         val lineHeight = (fm.descent - fm.ascent).coerceAtLeast(textSize)
         val width = (widths.maxOrNull() ?: 0f).coerceAtLeast(textSize * 0.5f)
         val (padX, padY) = when (look.background) {
@@ -74,6 +93,8 @@ object TextBounds {
         }
         return Layout(paint, lines, widths, lineHeight, -fm.ascent, width, lineHeight * lines.size, padX, padY)
     }
+
+    private const val ITALIC_SKEW = -0.22f
 
     /** The text's box in its own (unturned) frame, background included, in page units. */
     fun localBox(context: Context, item: TextItem, look: TextLook): Rect {

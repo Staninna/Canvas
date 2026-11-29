@@ -79,8 +79,9 @@ val InkPalette: List<List<Color>> = listOf(
 
 const val PEN_MIN = 1f
 const val PEN_MAX = 48f
-const val TEXT_MIN = 8f
-const val TEXT_MAX = 128f
+/** Text size as it looks on screen when added (dp at the current zoom). */
+const val TEXT_MIN = 10f
+const val TEXT_MAX = 160f
 const val ERASER_MIN = 8f
 const val ERASER_MAX = 80f
 const val MEASURE_MAX = 16f
@@ -200,7 +201,7 @@ fun ToolOptionsPanel(
                             Text(
                                 "Aa",
                                 color = color.readableOn(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                fontSize = (textSize / 3f).coerceIn(12f, 34f).sp,
+                                fontSize = textSize.coerceIn(12f, 34f).sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
