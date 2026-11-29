@@ -2,7 +2,7 @@
 <!-- Strings used only by the fork UI (com.sameerasw.canvas.fork). Kept apart from strings.xml so upstream syncs merge cleanly. -->
 <resources>
     <!-- Tools -->
-    <string name="tool_hand">Move</string>
+    <string name="tool_hand">Select and move</string>
     <string name="tool_pen">Pen</string>
     <string name="tool_arrow">Arrow</string>
     <string name="tool_shape">Shape</string>
@@ -24,7 +24,7 @@
     <string name="label_color">Color</string>
     <string name="label_style">Style</string>
     <string name="label_size_value">%1$d px</string>
-    <string name="hint_hand">Drag to move around. Pinch with two fingers to zoom with any tool.</string>
+    <string name="hint_hand">Drag to move around. Tap anything to select it: drag it to move, drag the corner dot to resize, drag the dot above it to turn it. Pinch with two fingers to zoom, twist them to turn the canvas; tap the zoom badge to straighten.</string>
     <string name="hint_text">Tap to add text. Tap text to edit it, drag it to move it.</string>
 
     <!-- Top bar -->
@@ -32,13 +32,11 @@
     <string name="action_redo">Redo</string>
     <string name="action_share">Share</string>
     <string name="action_more">More options</string>
-    <string name="action_background_image">Background image</string>
-    <string name="action_remove_background_image">Remove background image</string>
     <string name="action_invert">Invert ink</string>
-    <string name="action_clear_canvas">Clear canvas</string>
     <string name="action_settings">Settings</string>
     <string name="action_about">About</string>
     <string name="zoom_percent">%1$d%%</string>
+    <string name="zoom_rotation">%1$d%% · %2$d°</string>
     <string name="cd_reset_view">Zoom %1$d%%. Tap to reset the view</string>
 
     <!-- Dialogs and messages -->
@@ -52,10 +50,7 @@
     <string name="text_dialog_edit_title">Edit text</string>
     <string name="text_dialog_placeholder">Type something</string>
     <string name="text_options_title">Text</string>
-    <string name="text_options_hint">Tip: with the Text tool, drag text to move it.</string>
-    <string name="clear_dialog_title">Clear the canvas?</string>
-    <string name="clear_dialog_message">Removes all strokes, text and the background image. You can undo this right after.</string>
-    <string name="msg_canvas_cleared">Canvas cleared</string>
+    <string name="text_options_hint">Tip: drag text to move it. To turn or resize it, tap it with Select and move.</string>
     <string name="msg_nothing_to_export">Nothing to share yet</string>
     <string name="msg_export_failed">Couldn\'t export the image</string>
     <string name="msg_ink_inverted">Ink inverted</string>
@@ -68,7 +63,6 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_canvas">Canvas</string>
     <string name="settings_section_feel">Feel</string>
-    <string name="settings_section_data">Your canvas</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_system">System</string>
@@ -87,8 +81,208 @@
     <string name="settings_haptics_off">Off</string>
     <string name="settings_haptics_min">Subtle</string>
     <string name="settings_haptics_full">Full</string>
-    <string name="settings_share_desc">Save your whole canvas to a file, or load one. Loading replaces the current canvas.</string>
     <string name="msg_canvas_exported">Canvas exported</string>
-    <string name="msg_canvas_imported">Canvas imported</string>
     <string name="msg_import_failed">Couldn\'t import that file</string>
+
+    <!-- Projects (fork) -->
+    <string name="projects_title">Projects</string>
+    <plurals name="projects_count">
+        <item quantity="one">%d project</item>
+        <item quantity="other">%d projects</item>
+    </plurals>
+    <plurals name="pages_count">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <string name="projects_empty_title">Start your first project</string>
+    <string name="projects_empty_message">Keep each thing you make in its own project: photograph it, draw over the photos and note every length you measure.</string>
+    <string name="projects_search_hint">Search projects</string>
+    <string name="projects_no_results">No project matches “%1$s”</string>
+    <string name="action_clear_search">Clear search</string>
+    <string name="action_new_project">New project</string>
+    <string name="new_project_title">New project</string>
+    <string name="new_project_hint">e.g. Summer dress</string>
+    <string name="action_create">Create</string>
+    <string name="rename_project_title">Rename project</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_pin">Pin to top</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="cd_pinned">Pinned</string>
+    <string name="action_delete_project">Delete project</string>
+    <string name="msg_project_deleted">Deleted “%1$s”</string>
+    <string name="project_untitled">Untitled project</string>
+    <string name="project_default_legacy_name">My canvas</string>
+    <string name="time_just_now">Just now</string>
+    <string name="edited_time">edited %1$s</string>
+
+    <!-- Pages (fork) -->
+    <string name="tab_pages">Pages · %1$d</string>
+    <string name="tab_measurements">Measurements · %1$d</string>
+    <string name="page_default_title">Page %1$d</string>
+    <string name="pages_empty_title">Add your first page</string>
+    <string name="pages_empty_message">A page is a photo you draw on, or a blank sheet.</string>
+    <string name="add_page_title">Add a page</string>
+    <string name="action_add_page">Add page</string>
+    <string name="action_take_photo">Take photo</string>
+    <string name="action_remove_photo">Remove photo</string>
+    <string name="action_add_photos">Add photos</string>
+    <string name="action_arrange_photos">Move or resize photos</string>
+    <string name="action_done">Done</string>
+    <string name="action_recolor">Use the current colour</string>
+    <string name="action_colour_short">Colour</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="msg_item_deleted">Deleted</string>
+    <string name="msg_arrange_photos_hint">Tap a photo or drawing to select it, drag it to move, drag its corner to resize</string>
+    <string name="action_choose_photos">Choose photos</string>
+    <string name="action_blank_page">Blank page</string>
+    <string name="add_page_camera_desc">Snap the fabric, pattern or piece</string>
+    <string name="add_page_gallery_desc">Each photo becomes its own page</string>
+    <string name="action_photos_one_page">Several photos on one page</string>
+    <string name="add_page_one_page_desc">Pick photos to lay out side by side on one page</string>
+    <string name="add_page_blank_desc">Sketch and take notes</string>
+    <string name="rename_page_title">Rename page</string>
+    <string name="rename_page_hint">e.g. Front bodice</string>
+    <string name="action_move_earlier">Move earlier</string>
+    <string name="action_move_later">Move later</string>
+    <string name="action_delete_page">Delete page</string>
+    <string name="msg_page_deleted">Deleted “%1$s”</string>
+    <string name="cd_open_page">Open page</string>
+    <string name="cd_back_to_project">Back to project</string>
+    <string name="action_import_canvas_file">Import .canvas file</string>
+    <string name="action_export_canvas_file">Save as .canvas file</string>
+    <string name="action_clear_page">Clear drawing</string>
+    <string name="clear_page_dialog_title">Clear this page?</string>
+    <string name="clear_page_dialog_message">Removes the drawing, text and measurements. The photo stays. You can undo this.</string>
+    <string name="msg_page_cleared">Page cleared</string>
+    <string name="msg_photo_removed">Photo removed</string>
+    <string name="msg_photo_failed">Couldn’t add that photo</string>
+    <string name="msg_some_photos_failed">Some photos couldn’t be added</string>
+    <string name="msg_no_camera">No camera app available</string>
+    <string name="msg_no_app">No app on this phone can do that</string>
+    <string name="msg_something_failed">That didn’t work. Your work is safe; try again.</string>
+    <string name="msg_page_unreadable">This page couldn’t be read, so changes to it won’t be saved. The original stays as it was.</string>
+
+    <!-- Measure tool (fork) -->
+    <string name="tool_measure">Measure</string>
+    <string name="tool_line">Line</string>
+    <string name="line_style_line">Line</string>
+    <string name="line_style_arrow">Arrow</string>
+    <string name="hint_line">Drag to draw a line; ends snap onto other lines. Tap a line to give it a name; drag its end dots to move them.</string>
+    <string name="line_label_title">Name this line</string>
+    <string name="line_label_name">Name</string>
+    <string name="line_label_hint">e.g. Choice 1, Fold line</string>
+    <string name="hint_measure">Drag along an edge to measure it, then type the length. Tap a measurement to change it; drag its end dots or its line to move it.</string>
+    <string name="msg_measure_hint">Drag along an edge to add a measurement</string>
+    <string name="measure_dialog_add_title">Add measurement</string>
+    <string name="measure_dialog_edit_title">Edit measurement</string>
+    <string name="measure_label_name">Name (optional)</string>
+    <string name="measure_label_name_hint">e.g. Waist</string>
+    <string name="measure_label_value">Value</string>
+    <string name="measure_estimate">About %1$s %2$s · use estimate</string>
+    <string name="msg_measurement_deleted">Measurement deleted</string>
+    <string name="measurement_unnamed">Measurement</string>
+    <string-array name="measure_label_presets">
+        <item>Length</item>
+        <item>Width</item>
+        <item>Waist</item>
+        <item>Hip</item>
+        <item>Bust</item>
+        <item>Inseam</item>
+        <item>Sleeve</item>
+        <item>Seam allowance</item>
+        <item>Hem</item>
+    </string-array>
+    <string name="measurements_empty_title">No measurements yet</string>
+    <string name="measurements_empty_message">Open a page and use the Measure tool to note a length. Every measurement in this project shows up here.</string>
+    <string name="action_copy_all">Copy all</string>
+    <string name="msg_measurements_copied">Measurements copied</string>
+    <string name="settings_section_measure">Measurements</string>
+    <string name="settings_measure_unit">Unit for new measurements</string>
+    <string name="unit_cm">cm</string>
+    <string name="unit_mm">mm</string>
+    <string name="unit_inch">inch</string>
+    <!-- Layers -->
+    <string name="action_layers">Layers</string>
+    <string name="layers_title">Layers</string>
+    <string name="layers_add">Add layer</string>
+    <string name="layers_hint">New drawings, lines, text and measurements go on the highlighted layer. Hidden or locked layers can\'t be changed.</string>
+    <string name="layer_default_name">Layer %1$d</string>
+    <string name="layer_photos">Photos</string>
+    <string name="layer_drawing_here">Drawing here</string>
+    <string name="layer_active_hidden">Hidden · can\'t draw here</string>
+    <string name="layer_active_locked">Locked · can\'t draw here</string>
+    <plurals name="layer_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="layer_photo_count">
+        <item quantity="one">%1$d photo</item>
+        <item quantity="other">%1$d photos</item>
+    </plurals>
+    <string name="layer_show">Show layer</string>
+    <string name="layer_hide">Hide layer</string>
+    <string name="layer_lock">Lock layer</string>
+    <string name="layer_unlock">Unlock layer</string>
+    <string name="layer_options">Layer options</string>
+    <string name="layer_rename">Rename</string>
+    <string name="layer_move_up">Move up</string>
+    <string name="layer_move_down">Move down</string>
+    <string name="layer_delete">Delete layer</string>
+    <string name="layer_rename_title">Rename layer</string>
+    <string name="layer_new_title">New layer</string>
+    <string name="layer_name_hint">e.g. Seam lines</string>
+    <string name="layer_delete_message">%1$s and its %2$s will be removed from this page. You can undo this.</string>
+    <string name="msg_photos_locked">Photos are hidden or locked</string>
+    <string name="msg_layer_blocked">The layer you draw on is hidden or locked</string>
+    <string name="cd_layers_on">Layers, drawing on %1$s</string>
+    <!-- Project notebook -->
+    <string name="tab_notes">Notes</string>
+    <string name="tab_pages_plain">Pages</string>
+    <string name="tab_measurements_plain">Measurements</string>
+    <string name="tab_notes_open">Notes · %1$d</string>
+    <string name="notes_checklist_title">To do &amp; materials</string>
+    <string name="notes_progress">%1$d of %2$d done</string>
+    <string name="notes_add_item">Add an item</string>
+    <string name="notes_edit_item">Edit item</string>
+    <string name="notes_suggestions">Quick start</string>
+    <string-array name="notes_checklist_suggestions">
+        <item>Fabric</item>
+        <item>Thread</item>
+        <item>Pattern</item>
+        <item>Interfacing</item>
+        <item>Zip</item>
+        <item>Buttons</item>
+        <item>Pre-wash fabric</item>
+        <item>Cut pieces</item>
+        <item>Try on</item>
+    </string-array>
+    <string name="action_clear_done">Clear done</string>
+    <string name="notes_text_title">Notes</string>
+    <string name="notes_text_hint">Ideas, sizes, where the fabric is from, changes to the pattern…</string>
+    <string name="notes_log_title">Log</string>
+    <string name="notes_log_hint">What did you do?</string>
+    <string name="notes_log_empty">Keep track of your progress: each entry gets the date and time.</string>
+    <string name="time_today">Today</string>
+    <string name="time_yesterday">Yesterday</string>
+    <string name="msg_todo_deleted">Item deleted</string>
+    <string name="msg_log_deleted">Log entry deleted</string>
+    <string name="msg_done_cleared">Done items cleared</string>
+    <string name="msg_notes_copied">Notes copied</string>
+    <!-- Text style (text dialog) -->
+    <string name="text_bold">Bold</string>
+    <string name="text_bg_plain">Plain</string>
+    <string name="text_bg_outline">Outline</string>
+    <string name="text_bg_box">Label</string>
+    <string name="text_align_start">Align left</string>
+    <string name="text_align_center">Center</string>
+    <string name="text_align_end">Align right</string>
+    <string name="text_font_hand">Hand</string>
+    <string name="text_font_sans">Sans</string>
+    <string name="text_font_serif">Serif</string>
+    <string name="text_font_mono">Mono</string>
+    <string name="text_italic">Italic</string>
+    <string name="text_underline">Underline</string>
+    <string name="text_strike">Strike through</string>
+    <string name="text_size">Size</string>
+    <string name="text_align_cycle">Line alignment: %1$s</string>
 </resources>

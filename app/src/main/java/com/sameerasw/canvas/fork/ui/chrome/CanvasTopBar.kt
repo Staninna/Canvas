@@ -50,15 +50,22 @@ fun CanvasTopBar(
     canUndo: Boolean,
     canRedo: Boolean,
     zoomPercent: Int,
+    rotationDegrees: Int,
     showZoom: Boolean,
     sharing: Boolean,
-    hasBackgroundImage: Boolean,
+    hasPhoto: Boolean,
+    onBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onResetZoom: () -> Unit,
     onShare: () -> Unit,
-    onBackgroundImage: () -> Unit,
-    onRemoveBackgroundImage: () -> Unit,
+    /** Spoken label of the layers button (names the layer being drawn on). */
+    layersLabel: String,
+    onLayers: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onArrangePhotos: () -> Unit,
+    onExportFile: () -> Unit,
     onInvert: () -> Unit,
     onClear: () -> Unit,
     onSettings: () -> Unit,
@@ -72,8 +79,13 @@ fun CanvasTopBar(
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // Undo / redo
-        BarPill(Modifier.align(Alignment.CenterStart)) {
+        // Back to the project, undo / redo
+        BarPill(Modifier.align(Alignment.TopStart)) {
+            BarIconButton(
+                icon = R.drawable.rounded_arrow_back_ios_new_24,
+                label = stringResource(R.string.cd_back_to_project),
+                onClick = { HapticUtil.performClick(haptics); onBack() }
+            )
             BarIconButton(
                 icon = R.drawable.rounded_undo_24,
                 label = stringResource(R.string.action_undo),
@@ -88,10 +100,13 @@ fun CanvasTopBar(
             )
         }
 
-        // Zoom level, only when the view is not at home; tap to spring back
+        // Zoom level (and turn), only when the view is not at home; tap to spring back. It sits
+        // under the bar so it never covers the buttons on narrow phones.
         AnimatedVisibility(
             visible = showZoom,
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 64.dp),
             enter = fadeIn() + scaleIn(
                 initialScale = 0.8f,
                 animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
@@ -108,15 +123,21 @@ fun CanvasTopBar(
                 modifier = Modifier.semantics { contentDescription = desc }
             ) {
                 Text(
-                    text = stringResource(R.string.zoom_percent, zoomPercent),
+                    text = if (rotationDegrees != 0) stringResource(R.string.zoom_rotation, zoomPercent, rotationDegrees)
+                    else stringResource(R.string.zoom_percent, zoomPercent),
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
         }
 
-        // Share + overflow
-        BarPill(Modifier.align(Alignment.CenterEnd)) {
+        // Layers, share + overflow
+        BarPill(Modifier.align(Alignment.TopEnd)) {
+            BarIconButton(
+                icon = R.drawable.fork_layers_24,
+                label = layersLabel,
+                onClick = { HapticUtil.performClick(haptics); onLayers() }
+            )
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 if (sharing) {
                     LoadingIndicator(Modifier.size(32.dp))
@@ -141,20 +162,27 @@ fun CanvasTopBar(
                     shape = MaterialTheme.shapes.large,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    MenuItem(R.drawable.rounded_image_24, R.string.action_background_image) {
-                        menuOpen = false; onBackgroundImage()
+                    MenuItem(R.drawable.fork_photo_camera_24, R.string.action_take_photo) {
+                        menuOpen = false; onTakePhoto()
                     }
-                    if (hasBackgroundImage) {
-                        MenuItem(R.drawable.rounded_delete_24, R.string.action_remove_background_image) {
-                            menuOpen = false; onRemoveBackgroundImage()
+                    MenuItem(R.drawable.fork_photo_library_24, R.string.action_add_photos) {
+                        menuOpen = false; onPickPhoto()
+                    }
+                    if (hasPhoto) {
+                        MenuItem(R.drawable.rounded_back_hand_24, R.string.action_arrange_photos) {
+                            menuOpen = false; onArrangePhotos()
                         }
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     MenuItem(R.drawable.rounded_invert_colors_24, R.string.action_invert) {
                         menuOpen = false; onInvert()
                     }
+                    MenuItem(R.drawable.rounded_download_24, R.string.action_export_canvas_file) {
+                        menuOpen = false; onExportFile()
+                    }
                     MenuItem(
                         R.drawable.rounded_cleaning_services_24,
-                        R.string.action_clear_canvas,
+                        R.string.action_clear_page,
                         color = MaterialTheme.colorScheme.error
                     ) {
                         menuOpen = false; onClear()

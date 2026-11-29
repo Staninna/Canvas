@@ -3,6 +3,7 @@ package com.sameerasw.canvas.fork
 import android.content.Context
 import android.content.SharedPreferences
 import com.sameerasw.canvas.SettingsRepository
+import com.sameerasw.canvas.fork.projects.MeasureUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ object ForkSettings {
     private const val FORK_PREFS = "canvas_fork_prefs"
     private const val KEY_AUTO_HIDE_UI = "auto_hide_ui"
     private const val KEY_FINGER_GESTURES = "finger_gestures"
+    private const val KEY_MEASURE_UNIT = "measure_unit"
 
     private var upstream: SharedPreferences? = null
     private var fork: SharedPreferences? = null
@@ -50,6 +52,10 @@ object ForkSettings {
     /** Two-finger tap to undo, three-finger tap to redo (ON by default). */
     val fingerGestures: StateFlow<Boolean> = _fingerGestures.asStateFlow()
 
+    private val _measureUnit = MutableStateFlow(MeasureUnit.CM)
+    /** Unit new measurements start in; follows the last unit picked (cm by default). */
+    val measureUnit: StateFlow<MeasureUnit> = _measureUnit.asStateFlow()
+
     // Kept as a field: SharedPreferences only holds listeners weakly.
     private val upstreamListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> readUpstream() }
 
@@ -63,6 +69,7 @@ object ForkSettings {
         fork = app.getSharedPreferences(FORK_PREFS, Context.MODE_PRIVATE).also {
             _autoHideUi.value = it.getBoolean(KEY_AUTO_HIDE_UI, true)
             _fingerGestures.value = it.getBoolean(KEY_FINGER_GESTURES, true)
+            _measureUnit.value = MeasureUnit.fromKey(it.getString(KEY_MEASURE_UNIT, null))
         }
         readUpstream()
     }
@@ -95,5 +102,11 @@ object ForkSettings {
     fun setFingerGestures(enabled: Boolean) {
         _fingerGestures.value = enabled
         fork?.edit()?.putBoolean(KEY_FINGER_GESTURES, enabled)?.apply()
+    }
+
+    fun setMeasureUnit(unit: MeasureUnit) {
+        if (_measureUnit.value == unit) return
+        _measureUnit.value = unit
+        fork?.edit()?.putString(KEY_MEASURE_UNIT, unit.key)?.apply()
     }
 }

@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.sameerasw.canvas.R
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
-import com.sameerasw.canvas.model.ToolType
+import com.sameerasw.canvas.fork.ui.ForkTool
 import com.sameerasw.canvas.utils.HapticUtil
 
 /** Curated ink palette: columns are hues, rows are core / light / deep. */
@@ -79,10 +79,12 @@ val InkPalette: List<List<Color>> = listOf(
 
 const val PEN_MIN = 1f
 const val PEN_MAX = 48f
-const val TEXT_MIN = 8f
-const val TEXT_MAX = 128f
+/** Text size as it looks on screen when added (dp at the current zoom). */
+const val TEXT_MIN = 10f
+const val TEXT_MAX = 160f
 const val ERASER_MIN = 8f
 const val ERASER_MAX = 80f
+const val MEASURE_MAX = 16f
 
 /**
  * Options for the current tool in one consistent card: style, size (with a true-to-scale
@@ -90,25 +92,29 @@ const val ERASER_MAX = 80f
  */
 @Composable
 fun ToolOptionsPanel(
-    tool: ToolType,
+    tool: ForkTool,
     color: Color,
     penStyle: PenStyle,
     penWidth: Float,
     arrowWidth: Float,
+    lineArrow: Boolean,
     shapeType: ShapeType,
     shapeWidth: Float,
     shapeFilled: Boolean,
     textSize: Float,
     eraserSize: Float,
+    measureWidth: Float,
     onColorChange: (Color) -> Unit,
     onPenStyleChange: (PenStyle) -> Unit,
     onPenWidthChange: (Float) -> Unit,
     onArrowWidthChange: (Float) -> Unit,
+    onLineArrowChange: (Boolean) -> Unit,
     onShapeTypeChange: (ShapeType) -> Unit,
     onShapeWidthChange: (Float) -> Unit,
     onShapeFilledChange: (Boolean) -> Unit,
     onTextSizeChange: (Float) -> Unit,
     onEraserSizeChange: (Float) -> Unit,
+    onMeasureWidthChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -149,18 +155,27 @@ fun ToolOptionsPanel(
                 }
 
                 when (t) {
-                    ToolType.PEN -> {
+                    ForkTool.PEN -> {
                         PenStylePicker(penStyle, onPenStyleChange)
                         SizeRow(penWidth, PEN_MIN..PEN_MAX, onPenWidthChange) { StrokePreview(color, penWidth) }
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ToolType.ARROW -> {
+                    ForkTool.LINE -> {
+                        SegmentedPicker(
+                            options = listOf(false, true),
+                            selected = lineArrow,
+                            onSelect = onLineArrowChange,
+                            icon = { if (it) R.drawable.round_arrow_upward_24 else R.drawable.rounded_line_24 },
+                            label = { stringResource(if (it) R.string.line_style_arrow else R.string.line_style_line) },
+                            showLabels = true
+                        )
                         SizeRow(arrowWidth, PEN_MIN..PEN_MAX, onArrowWidthChange) { StrokePreview(color, arrowWidth) }
                         PaletteGrid(color, onColorChange)
+                        Hint(R.string.hint_line)
                     }
 
-                    ToolType.SHAPE -> {
+                    ForkTool.SHAPE -> {
                         ShapePicker(shapeType, onShapeTypeChange)
                         Row(
                             Modifier
@@ -181,12 +196,12 @@ fun ToolOptionsPanel(
                         PaletteGrid(color, onColorChange)
                     }
 
-                    ToolType.TEXT -> {
+                    ForkTool.TEXT -> {
                         SizeRow(textSize, TEXT_MIN..TEXT_MAX, onTextSizeChange) {
                             Text(
                                 "Aa",
                                 color = color.readableOn(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                fontSize = (textSize / 3f).coerceIn(12f, 34f).sp,
+                                fontSize = textSize.coerceIn(12f, 34f).sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -194,18 +209,24 @@ fun ToolOptionsPanel(
                         Hint(R.string.hint_text)
                     }
 
-                    ToolType.ERASER -> {
+                    ForkTool.ERASER -> {
                         SizeRow(eraserSize, ERASER_MIN..ERASER_MAX, onEraserSizeChange) {
                             val d by animateDpAsState(eraserSize.dp.coerceAtMost(44.dp) , label = "eraser")
                             Box(
                                 Modifier
-                                    .size(d)
+                                    .size(d.coerceAtLeast(0.dp))
                                     .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
                             )
                         }
                     }
 
-                    ToolType.HAND -> Hint(R.string.hint_hand)
+                    ForkTool.MEASURE -> {
+                        SizeRow(measureWidth, PEN_MIN..MEASURE_MAX, onMeasureWidthChange) { StrokePreview(color, measureWidth) }
+                        PaletteGrid(color, onColorChange)
+                        Hint(R.string.hint_measure)
+                    }
+
+                    ForkTool.HAND -> Hint(R.string.hint_hand)
                 }
             }
         }
@@ -238,7 +259,7 @@ private fun StrokePreview(color: Color, widthPx: Float) {
     )
     Box(
         Modifier
-            .size(d)
+            .size(d.coerceAtLeast(0.dp))
             .clip(CircleShape)
             .background(color)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
@@ -437,7 +458,8 @@ private fun Swatch(color: Color, selected: Boolean, modifier: Modifier, onClick:
                 contentDescription = hex
                 this.selected = selected
             }
-            .padding(inset),
+            // A bouncy spring overshoots below 0 on the way back; negative padding crashes Compose
+            .padding(inset.coerceAtLeast(0.dp)),
         contentAlignment = Alignment.Center
     ) {
         Box(

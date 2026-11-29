@@ -45,36 +45,41 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sameerasw.canvas.R
-import com.sameerasw.canvas.model.ToolType
+import com.sameerasw.canvas.fork.ui.ForkTool
 
-/** Tools in dock order. */
+/**
+ * Tools in dock order. The shape tool is left out (not used); shapes already on a page still
+ * draw and can be selected, moved and edited with Select and move.
+ */
 val DockTools = listOf(
-    ToolType.HAND,
-    ToolType.PEN,
-    ToolType.ARROW,
-    ToolType.SHAPE,
-    ToolType.TEXT,
-    ToolType.ERASER,
+    ForkTool.HAND,
+    ForkTool.PEN,
+    ForkTool.LINE,
+    ForkTool.TEXT,
+    ForkTool.MEASURE,
+    ForkTool.ERASER,
 )
 
 @DrawableRes
-fun toolIcon(tool: ToolType): Int = when (tool) {
-    ToolType.HAND -> R.drawable.rounded_back_hand_24
-    ToolType.PEN -> R.drawable.rounded_stylus_fountain_pen_24
-    ToolType.ARROW -> R.drawable.round_arrow_upward_24
-    ToolType.SHAPE -> R.drawable.shape_line_24px
-    ToolType.TEXT -> R.drawable.rounded_text_fields_24
-    ToolType.ERASER -> R.drawable.rounded_ink_eraser_24
+fun toolIcon(tool: ForkTool): Int = when (tool) {
+    ForkTool.HAND -> R.drawable.rounded_back_hand_24
+    ForkTool.PEN -> R.drawable.rounded_stylus_fountain_pen_24
+    ForkTool.LINE -> R.drawable.rounded_line_24
+    ForkTool.SHAPE -> R.drawable.shape_line_24px
+    ForkTool.TEXT -> R.drawable.rounded_text_fields_24
+    ForkTool.MEASURE -> R.drawable.fork_straighten_24
+    ForkTool.ERASER -> R.drawable.rounded_ink_eraser_24
 }
 
 @StringRes
-fun toolLabel(tool: ToolType): Int = when (tool) {
-    ToolType.HAND -> R.string.tool_hand
-    ToolType.PEN -> R.string.tool_pen
-    ToolType.ARROW -> R.string.tool_arrow
-    ToolType.SHAPE -> R.string.tool_shape
-    ToolType.TEXT -> R.string.tool_text
-    ToolType.ERASER -> R.string.tool_eraser
+fun toolLabel(tool: ForkTool): Int = when (tool) {
+    ForkTool.HAND -> R.string.tool_hand
+    ForkTool.PEN -> R.string.tool_pen
+    ForkTool.LINE -> R.string.tool_line
+    ForkTool.SHAPE -> R.string.tool_shape
+    ForkTool.TEXT -> R.string.tool_text
+    ForkTool.MEASURE -> R.string.tool_measure
+    ForkTool.ERASER -> R.string.tool_eraser
 }
 
 private val dockSpring = spring<Dp>(
@@ -89,11 +94,11 @@ private val dockSpring = spring<Dp>(
  */
 @Composable
 fun ToolDock(
-    currentTool: ToolType,
+    currentTool: ForkTool,
     currentColor: Color,
     currentSizePx: Float,
     optionsOpen: Boolean,
-    onToolClick: (ToolType) -> Unit,
+    onToolClick: (ForkTool) -> Unit,
     onSwatchClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -106,8 +111,8 @@ fun ToolDock(
         tonalElevation = 2.dp
     ) {
         BoxWithConstraints(Modifier.padding(6.dp)) {
-            // Fit 6 tools + swatch + divider on narrow phones, cap the size on big screens.
-            val cell = ((maxWidth - 17.dp) / (DockTools.size + 1)).coerceIn(40.dp, 52.dp)
+            // Fit every tool + swatch + divider on narrow phones, cap the size on big screens.
+            val cell = ((maxWidth - 17.dp) / (DockTools.size + 1)).coerceIn(36.dp, 52.dp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     val selectedIndex = DockTools.indexOf(currentTool).coerceAtLeast(0)
@@ -121,7 +126,7 @@ fun ToolDock(
                         Modifier
                             .offset(x = indicatorX)
                             .size(cell)
-                            .clip(RoundedCornerShape(corner))
+                            .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                             .background(MaterialTheme.colorScheme.primary)
                     )
                     Row {
@@ -157,7 +162,7 @@ fun ToolDock(
 
 @Composable
 private fun DockToolButton(
-    tool: ToolType,
+    tool: ForkTool,
     selected: Boolean,
     size: Dp,
     onClick: () -> Unit
@@ -243,7 +248,7 @@ private fun ColorSizeSwatch(
         ) {
             Box(
                 Modifier
-                    .size(dot)
+                    .size(dot.coerceAtLeast(0.dp))
                     .clip(CircleShape)
                     .background(if (onColorIsLight) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.8f))
             )
