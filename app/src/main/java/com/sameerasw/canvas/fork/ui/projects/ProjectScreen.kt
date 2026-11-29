@@ -47,7 +47,7 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -119,7 +119,9 @@ fun ProjectScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val gridState = rememberLazyGridState()
 
+    // Pages or Measurements (a tab saved by an older version, like the removed Notes, falls back)
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    if (tab !in 0..1) tab = 0
     var showAdd by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -147,9 +149,6 @@ fun ProjectScreen(
             if (result == SnackbarResult.ActionPerformed) undo?.invoke()
         }
     }
-
-    // Open to-dos, for the Notes tab's label
-    val openTodos by remember(projectId) { repo.notes(projectId) }.collectAsState(initial = null)
 
     fun addPhotos(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -301,11 +300,9 @@ fun ProjectScreen(
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
                     )
                 )
-                // Scrolls instead of cutting labels off on narrow screens
-                PrimaryScrollableTabRow(
+                PrimaryTabRow(
                     selectedTabIndex = tab,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    edgePadding = 16.dp
+                    containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     Tab(
                         selected = tab == 0,
@@ -316,17 +313,6 @@ fun ProjectScreen(
                         selected = tab == 1,
                         onClick = { tab = 1 },
                         text = { Text(stringResource(R.string.tab_measurements_plain), maxLines = 1) }
-                    )
-                    Tab(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
-                        text = {
-                            val open = openTodos?.openCount ?: 0
-                            Text(
-                                if (open > 0) stringResource(R.string.tab_notes_open, open) else stringResource(R.string.tab_notes),
-                                maxLines = 1
-                            )
-                        }
                     )
                 }
             }
@@ -381,13 +367,6 @@ fun ProjectScreen(
                     )
                 }
             }
-
-            tab == 2 -> NotesTab(
-                projectId = projectId,
-                projectName = name,
-                padding = padding,
-                onMessage = { text, undo -> message(text, undo) }
-            )
 
             else -> MeasurementsTab(
                 projectName = name,

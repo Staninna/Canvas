@@ -236,39 +236,9 @@
     <string name="msg_photos_locked">Photos are hidden or locked</string>
     <string name="msg_layer_blocked">The layer you draw on is hidden or locked</string>
     <string name="cd_layers_on">Layers, drawing on %1$s</string>
-    <!-- Project notebook -->
-    <string name="tab_notes">Notes</string>
+    <!-- Project tabs -->
     <string name="tab_pages_plain">Pages</string>
     <string name="tab_measurements_plain">Measurements</string>
-    <string name="tab_notes_open">Notes · %1$d</string>
-    <string name="notes_checklist_title">To do &amp; materials</string>
-    <string name="notes_progress">%1$d of %2$d done</string>
-    <string name="notes_add_item">Add an item</string>
-    <string name="notes_edit_item">Edit item</string>
-    <string name="notes_suggestions">Quick start</string>
-    <string-array name="notes_checklist_suggestions">
-        <item>Fabric</item>
-        <item>Thread</item>
-        <item>Pattern</item>
-        <item>Interfacing</item>
-        <item>Zip</item>
-        <item>Buttons</item>
-        <item>Pre-wash fabric</item>
-        <item>Cut pieces</item>
-        <item>Try on</item>
-    </string-array>
-    <string name="action_clear_done">Clear done</string>
-    <string name="notes_text_title">Notes</string>
-    <string name="notes_text_hint">Ideas, sizes, where the fabric is from, changes to the pattern…</string>
-    <string name="notes_log_title">Log</string>
-    <string name="notes_log_hint">What did you do?</string>
-    <string name="notes_log_empty">Keep track of your progress: each entry gets the date and time.</string>
-    <string name="time_today">Today</string>
-    <string name="time_yesterday">Yesterday</string>
-    <string name="msg_todo_deleted">Item deleted</string>
-    <string name="msg_log_deleted">Log entry deleted</string>
-    <string name="msg_done_cleared">Done items cleared</string>
-    <string name="msg_notes_copied">Notes copied</string>
     <!-- Text style (text dialog) -->
     <string name="text_bold">Bold</string>
     <string name="text_bg_plain">Plain</string>
