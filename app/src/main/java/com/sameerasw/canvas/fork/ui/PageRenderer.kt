@@ -34,12 +34,13 @@ import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.projects.RotatedShape
+import com.sameerasw.canvas.fork.projects.TextLook
+import com.sameerasw.canvas.fork.projects.textLook
 import com.sameerasw.canvas.fork.projects.renderView
 import com.sameerasw.canvas.model.DrawStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawPressureSensitiveStroke
 import com.sameerasw.canvas.ui.drawing.StrokeDrawer.drawScribbleStroke
-import com.sameerasw.canvas.ui.drawing.TextDrawer.drawStringWithFont
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -85,7 +86,8 @@ object PageRenderer {
         shapes: List<RotatedShape> = emptyList(),
         hiddenShapeIds: Set<Long> = emptySet(),
         viewRotation: Float = 0f,
-        labelLayout: Map<Long, MeasureLabel.Placement>? = null
+        labelLayout: Map<Long, MeasureLabel.Placement>? = null,
+        textLooks: Map<String, TextLook> = emptyMap()
     ) {
         fun screen(p: Offset) = Offset(p.x * scale + offsetX, p.y * scale + offsetY)
 
@@ -120,7 +122,7 @@ object PageRenderer {
             if (t.id in hiddenTextIds) return@forEach
             val delta = if (t.id == draggingTextId) textDragDelta else Offset.Zero
             val pos = screen(Offset(t.x + delta.x, t.y + delta.y))
-            drawStringWithFont(context, t.text, pos.x, pos.y, t.size * scale, t.color.toArgb())
+            drawText(context, t, textLooks[t.id.toString()] ?: TextLook(), pos, scale)
         }
 
         val shown = measurements.filter { it.id !in hiddenMeasurementIds }
@@ -129,6 +131,51 @@ object PageRenderer {
         // Lines first, then every label on top, so no line ever crosses a label
         shown.forEach { m -> drawMeasurement(context, m, screen(m.start), screen(m.end), scale, labelSize, null, ::screen) }
         shown.forEach { m -> layout[m.id]?.let { drawMeasurementLabel(context, m, scale, labelSize, it, ::screen) } }
+    }
+
+    /**
+     * A text item with its top-left at [origin] (screen), turned, in its weight, alignment and
+     * background (see [TextLook]).
+     */
+    fun DrawScope.drawText(context: Context, t: TextItem, look: TextLook, origin: Offset, scale: Float) {
+        if (t.text.isBlank()) return
+        val size = (if (t.size <= 0f) 16f else t.size) * scale
+        if (size < 1f) return
+        val l = TextBounds.layout(context, t.text, size, look)
+        val color = t.color
+        val tone = if (color.luminance() > 0.5f) Color.Black else Color.White
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            nc.save()
+            nc.translate(origin.x, origin.y)
+            if (look.angle != 0f) nc.rotate(look.angle)
+            if (look.background == TextLook.BG_BOX) {
+                val box = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = tone.copy(alpha = 0.88f).toArgb() }
+                val r = size * 0.28f
+                nc.drawRoundRect(-l.padX, -l.padY, l.width + l.padX, l.height + l.padY, r, r, box)
+                val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color.copy(alpha = color.alpha * 0.35f).toArgb()
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(1f, size * 0.04f)
+                }
+                nc.drawRoundRect(-l.padX, -l.padY, l.width + l.padX, l.height + l.padY, r, r, edge)
+            }
+            val fill = l.paint.apply { this.color = color.toArgb() }
+            val halo = if (look.background == TextLook.BG_OUTLINE) Paint(fill).apply {
+                this.color = tone.copy(alpha = 0.85f).toArgb()
+                style = Paint.Style.STROKE
+                strokeWidth = size * 0.16f
+                strokeJoin = Paint.Join.ROUND
+            } else null
+            l.lines.forEachIndexed { i, line ->
+                if (line.isEmpty()) return@forEachIndexed
+                val x = l.lineX(i, look.align)
+                val y = i * l.lineHeight + l.baseline
+                halo?.let { nc.drawText(line, x, y, it) }
+                nc.drawText(line, x, y, fill)
+            }
+            nc.restore()
+        }
     }
 
     fun DrawScope.drawStroke(stroke: DrawStroke, scale: Float, screen: (Offset) -> Offset) {
@@ -357,8 +404,8 @@ object PageRenderer {
             }
         }
         content.texts.forEach { t ->
-            val r = TextBounds.of(context, t)
-            add(r.left, r.top, 0f); add(r.right, r.bottom, 0f)
+            val r = TextBounds.of(context, t, content.textLook(t.id))
+            add(r.left, r.top, t.size * 0.1f); add(r.right, r.bottom, t.size * 0.1f)
         }
         val labelSize = pageLabelSize(content.images)
         val layout = labelLayout(context, content.measurements, labelSize)
@@ -410,7 +457,7 @@ object PageRenderer {
         val labels = layout ?: labelLayout(context, content.measurements, pageLabelSize(content.images), viewRotation)
         content.measurements.asReversed().firstOrNull { editable(ItemRef.Measure(it.id)) && hitsMeasurement(it, p, threshold, labels[it.id]) }
             ?.let { return ItemRef.Measure(it.id) }
-        content.texts.asReversed().firstOrNull { editable(ItemRef.Text(it.id)) && TextBounds.of(context, it).inflate(threshold).contains(p) }
+        content.texts.asReversed().firstOrNull { editable(ItemRef.Text(it.id)) && TextBounds.hit(context, it, content.textLook(it.id), p, threshold) }
             ?.let { return ItemRef.Text(it.id) }
         content.shapes.asReversed().firstOrNull { editable(ItemRef.Shape(it.id)) && it.hit(p, threshold) }?.let { return ItemRef.Shape(it.id) }
         for (i in content.strokes.indices.reversed()) {
@@ -441,8 +488,8 @@ object PageRenderer {
                 }
             }
             is ItemRef.Text -> {
-                val r = TextBounds.of(context, content.texts.firstOrNull { it.id == ref.id } ?: return null)
-                box(r.left, r.top, r.right, r.bottom)
+                val t = content.texts.firstOrNull { it.id == ref.id } ?: return null
+                TextBounds.corners(context, t, content.textLook(t.id))
             }
             is ItemRef.Measure -> {
                 val m = content.measurements.firstOrNull { it.id == ref.id } ?: return null
@@ -507,7 +554,8 @@ object PageRenderer {
                 shapes = content.shapes,
                 scale = scale,
                 offsetX = offsetX,
-                offsetY = offsetY
+                offsetY = offsetY,
+                textLooks = content.textLooks
             )
         }
         return image.asAndroidBitmap()

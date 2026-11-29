@@ -38,7 +38,7 @@ Rules for fork work:
   and `filesDir/photos/`. Upstream's `CanvasViewModel` is still created by MainActivity but only
   supplies blur and notes-role state; its single canvas (upstream DB, row id 1) is read once, on
   first start, and copied into a "My canvas" project. Never write to upstream's canvas storage.
-- Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`, `RotatedShape`) are `@Keep`, give every
+- Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`, `RotatedShape`, `Layer`, `TextLook`) are `@Keep`, give every
   field a default (so Gson uses the no-arg constructor) and store plain numbers, not Compose value
   classes.
 - Animated sizes, paddings and corner radii must be clamped (`coerceAtLeast(0.dp)`) before they
@@ -104,6 +104,13 @@ Rules for fork work:
   are not undo steps; add/rename/move/delete layer are. `EditorViewModel.activeLayer` is where new
   things go; `canAddToActive()` refuses (and bumps `drawBlocked`, shown as a message) when it is
   hidden or locked. UI: `fork/ui/chrome/LayersSheet.kt`, opened from the top bar.
+- `fork/projects/TextLook.kt`: what upstream's `TextItem` can't hold: a text's turn (around its
+  top-left x, y), bold, line alignment and background (none / outline / label box), in
+  `PageContent.textLooks` by text id (plain texts have no entry; the editor keeps it in
+  `LayerMeta`, so it is part of undo). Text is drawn by the fork (`PageRenderer.drawText`, several
+  lines allowed), not upstream's `TextDrawer`; `TextBounds` gives its turned box for hit-testing,
+  the selection frame and share bounds. `.canvas` export splits lines into separate texts and
+  drops the look.
 - `fork/projects/Items.kt`: `ItemRef`, `Similarity` (move/scale/turn), `transformItem` (a level
   rectangle/triangle that gets turned becomes a `RotatedShape`), `removeItem`, `duplicateItem`,
   `recolorItem`. `PageRenderer.hitItem`/`outlineOf` find and frame items.

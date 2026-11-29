@@ -50,6 +50,7 @@ import com.sameerasw.canvas.fork.projects.ItemRef
 import com.sameerasw.canvas.fork.projects.Measurement
 import com.sameerasw.canvas.fork.projects.PageContent
 import com.sameerasw.canvas.fork.projects.Similarity
+import com.sameerasw.canvas.fork.projects.textLook
 import com.sameerasw.canvas.fork.projects.PhotoStore
 import com.sameerasw.canvas.fork.projects.PlacedImage
 import com.sameerasw.canvas.fork.projects.RotatedShape
@@ -360,7 +361,7 @@ fun CanvasSurface(
         }
 
     fun hitText(world: Offset, slop: Float): TextItem? =
-        textsNow.lastOrNull { editable(ItemRef.Text(it.id)) && TextBounds.of(context, it).inflate(slop).contains(world) }
+        textsNow.lastOrNull { editable(ItemRef.Text(it.id)) && TextBounds.hit(context, it, viewNow.textLook(it.id), world, slop) }
 
     fun strokeHit(stroke: DrawStroke, world: Offset, threshold: Float): Boolean {
         val pts = stroke.points
@@ -433,7 +434,7 @@ fun CanvasSurface(
                         }.map { strokesNow[it] }
                         val hitTexts = textsNow.filter {
                             it.id !in erasedTextIds && editable(ItemRef.Text(it.id)) &&
-                                TextBounds.of(context, it).inflate(threshold).contains(world)
+                                TextBounds.hit(context, it, viewNow.textLook(it.id), world, threshold)
                         }.map { it.id }
                         val hitMeasurements = measurementsNow.filter {
                             it.id !in erasedMeasurementIds && editable(ItemRef.Measure(it.id)) &&
@@ -955,7 +956,8 @@ fun CanvasSurface(
                 shapes = view.shapes,
                 hiddenShapeIds = erasedShapeIds,
                 viewRotation = rotation,
-                labelLayout = labelLayout
+                labelLayout = labelLayout,
+                textLooks = view.textLooks
             )
 
             // A measurement waiting for its value in the dialog

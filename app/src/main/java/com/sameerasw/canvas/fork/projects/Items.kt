@@ -17,8 +17,8 @@ sealed interface ItemRef {
     data class Shape(val id: Long) : ItemRef
     data class Image(val id: Long) : ItemRef
 
-    /** Whether it can be turned (text and photos have no angle in the saved format). */
-    val canRotate: Boolean get() = this is Stroke || this is Measure || this is Shape
+    /** Whether it can be turned (photos stay level). */
+    val canRotate: Boolean get() = this !is Image
 
     /** Whether it has a colour of its own. */
     val canRecolor: Boolean get() = this !is Image
@@ -93,13 +93,15 @@ fun PageContent.transformItem(ref: ItemRef, t: Similarity, newShapeId: Long): Pa
             }
         }
 
-        is ItemRef.Text -> copy(texts = texts.map { tx ->
-            if (tx.id != ref.id) tx else {
-                // Text keeps level: only its position and size follow
-                val p = Similarity(t.pivot, t.translate, t.scale).map(Offset(tx.x, tx.y))
-                tx.copy(x = p.x, y = p.y, size = tx.size * s)
-            }
-        }) to ref
+        is ItemRef.Text -> {
+            val tx = texts.firstOrNull { it.id == ref.id } ?: return this to ref
+            // The text turns around its top-left corner, so moving that corner and adding the
+            // turn moves the whole box exactly as the similarity says
+            val p = t.map(Offset(tx.x, tx.y))
+            val moved = copy(texts = texts.map { if (it.id == ref.id) it.copy(x = p.x, y = p.y, size = it.size * s) else it })
+            val look = textLook(ref.id)
+            (if (t.isTurned) moved.withTextLook(ref.id, look.copy(angle = look.angle + t.rotate)) else moved) to ref
+        }
 
         is ItemRef.Measure -> copy(measurements = measurements.map { m ->
             if (m.id != ref.id) m else {
@@ -123,7 +125,11 @@ fun PageContent.transformItem(ref: ItemRef, t: Similarity, newShapeId: Long): Pa
 /** The page without item [ref]. */
 fun PageContent.removeItem(ref: ItemRef): PageContent = when (ref) {
     is ItemRef.Stroke -> minusStrokes(setOf(ref.index))
-    is ItemRef.Text -> copy(texts = texts.filterNot { it.id == ref.id }, textLayers = textLayers - ref.id.toString())
+    is ItemRef.Text -> copy(
+        texts = texts.filterNot { it.id == ref.id },
+        textLayers = textLayers - ref.id.toString(),
+        textLooks = textLooks - ref.id.toString()
+    )
     is ItemRef.Measure -> copy(measurements = measurements.filterNot { it.id == ref.id })
     is ItemRef.Shape -> copy(shapes = shapes.filterNot { it.id == ref.id })
     is ItemRef.Image -> copy(images = images.filterNot { it.id == ref.id })
@@ -140,7 +146,7 @@ fun PageContent.duplicateItem(ref: ItemRef, offset: Offset, newId: Long): Pair<P
         }
         is ItemRef.Text -> {
             val tx = texts.firstOrNull { it.id == ref.id } ?: return this to ref
-            plusText(tx.copy(id = newId, x = tx.x + offset.x, y = tx.y + offset.y), textLayer(tx.id)) to ItemRef.Text(newId)
+            plusText(tx.copy(id = newId, x = tx.x + offset.x, y = tx.y + offset.y), textLayer(tx.id), textLook(tx.id)) to ItemRef.Text(newId)
         }
         is ItemRef.Measure -> {
             val m = measurements.firstOrNull { it.id == ref.id } ?: return this to ref

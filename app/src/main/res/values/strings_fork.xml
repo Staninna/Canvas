@@ -50,7 +50,7 @@
     <string name="text_dialog_edit_title">Edit text</string>
     <string name="text_dialog_placeholder">Type something</string>
     <string name="text_options_title">Text</string>
-    <string name="text_options_hint">Tip: with the Text tool, drag text to move it.</string>
+    <string name="text_options_hint">Tip: drag text to move it. To turn or resize it, tap it with Select and move.</string>
     <string name="msg_nothing_to_export">Nothing to share yet</string>
     <string name="msg_export_failed">Couldn\'t export the image</string>
     <string name="msg_ink_inverted">Ink inverted</string>
@@ -269,4 +269,12 @@
     <string name="msg_log_deleted">Log entry deleted</string>
     <string name="msg_done_cleared">Done items cleared</string>
     <string name="msg_notes_copied">Notes copied</string>
+    <!-- Text style (text dialog) -->
+    <string name="text_bold">Bold</string>
+    <string name="text_bg_plain">Plain</string>
+    <string name="text_bg_outline">Outline</string>
+    <string name="text_bg_box">Label</string>
+    <string name="text_align_start">Align left</string>
+    <string name="text_align_center">Center</string>
+    <string name="text_align_end">Align right</string>
 </resources>

@@ -114,6 +114,8 @@ import com.sameerasw.canvas.fork.ui.chrome.SelectionBar
 import com.sameerasw.canvas.fork.ui.chrome.ToolDock
 import com.sameerasw.canvas.fork.ui.chrome.ToolOptionsPanel
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextInputDialog
+import com.sameerasw.canvas.fork.projects.TextLook
+import com.sameerasw.canvas.fork.projects.textLook
 import com.sameerasw.canvas.fork.ui.dialogs.ForkTextOptionsDialog
 import com.sameerasw.canvas.ui.components.sheets.AboutBottomSheet
 import com.sameerasw.canvas.ui.drawing.BitmapStorageHelper
@@ -224,6 +226,11 @@ fun CanvasApp(
     var showTextOptions by remember { mutableStateOf(false) }
     var pendingTextPosition by remember { mutableStateOf(Offset.Zero) }
     var pendingTextValue by remember { mutableStateOf("") }
+    var pendingTextLook by remember { mutableStateOf(TextLook()) }
+    // New text takes the weight, alignment and background used last
+    var lastTextBold by rememberSaveable { mutableStateOf(false) }
+    var lastTextAlign by rememberSaveable { mutableStateOf(TextLook.ALIGN_START) }
+    var lastTextBackground by rememberSaveable { mutableStateOf(TextLook.BG_NONE) }
     var selectedTextId by remember { mutableStateOf<Long?>(null) }
     var canvasViewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var fittedTo by remember { mutableStateOf<Set<Long>?>(null) }
@@ -503,6 +510,13 @@ fun CanvasApp(
                         selectedTextId = null
                         pendingTextPosition = world
                         pendingTextValue = ""
+                        // Upright on screen, even on a turned canvas
+                        pendingTextLook = TextLook(
+                            angle = -viewport.rotation,
+                            bold = lastTextBold,
+                            align = lastTextAlign,
+                            background = lastTextBackground
+                        ).sanitized()
                         showTextDialog = true
                     }
                 },
@@ -683,6 +697,7 @@ fun CanvasApp(
                             is ItemRef.Text -> texts.firstOrNull { it.id == sel.id }?.let { t ->
                                 selectedTextId = t.id
                                 pendingTextValue = t.text
+                                pendingTextLook = pageContent.textLook(t.id)
                                 pendingTextPosition = Offset(t.x, t.y)
                                 showTextDialog = true
                             }
@@ -820,6 +835,7 @@ fun CanvasApp(
         onEdit = {
             texts.firstOrNull { it.id == selectedTextId }?.let { hit ->
                 pendingTextValue = hit.text
+                pendingTextLook = pageContent.textLook(hit.id)
                 pendingTextPosition = Offset(hit.x, hit.y)
                 showTextDialog = true
             }
@@ -840,21 +856,31 @@ fun CanvasApp(
         visible = showTextDialog,
         isEditing = selectedTextId != null,
         currentValue = pendingTextValue,
+        look = pendingTextLook,
         onValueChange = { pendingTextValue = it },
+        onLookChange = { pendingTextLook = it },
         onConfirm = {
             val editingId = selectedTextId
             val existing = texts.firstOrNull { it.id == editingId }
+            // Trailing empty lines would only grow the box
+            val value = pendingTextValue.trimEnd()
+            val look = pendingTextLook
+            lastTextBold = look.bold
+            lastTextAlign = look.align
+            lastTextBackground = look.background
             if (editingId != null && existing != null) {
-                editor.updateText(existing.copy(text = pendingTextValue))
+                // Editing from the selection bar keeps the text selected
+                editor.updateText(existing.copy(text = value), look, keepSelection = selection == ItemRef.Text(editingId))
             } else {
                 editor.addText(
                     TextItem(
                         x = pendingTextPosition.x,
                         y = pendingTextPosition.y,
-                        text = pendingTextValue,
+                        text = value,
                         size = textSize,
                         color = currentColor
-                    )
+                    ),
+                    look
                 )
             }
             showTextDialog = false

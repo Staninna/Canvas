@@ -33,7 +33,9 @@ data class PageContent(
     /** The layer of each text, by text id (text items are upstream's class). */
     val textLayers: Map<String, Long> = emptyMap(),
     val photosHidden: Boolean = false,
-    val photosLocked: Boolean = false
+    val photosLocked: Boolean = false,
+    /** How each text looks (turn, bold, background), by text id; plain texts have no entry. */
+    val textLooks: Map<String, TextLook> = emptyMap()
 ) {
     /** Gson can leave non-null Kotlin lists null when the JSON says null; never pass that on. */
     @Suppress("USELESS_ELVIS", "SENSELESS_COMPARISON")
@@ -67,6 +69,7 @@ data class PageContent(
         }
         val textList = (texts ?: emptyList()).filter { it != null && it.text != null }
         val rawTextLayers = textLayers ?: emptyMap()
+        val rawLooks = (textLooks ?: emptyMap()).filter { (k, v) -> k != null && v != null }
         return PageContent(
             strokes = kept.map { it.first },
             texts = textList,
@@ -78,7 +81,10 @@ data class PageContent(
             strokeLayers = kept.map { it.second },
             textLayers = textList.associate { it.id.toString() to fix(rawTextLayers[it.id.toString()]) },
             photosHidden = photosHidden,
-            photosLocked = photosLocked
+            photosLocked = photosLocked,
+            textLooks = textList.mapNotNull { t ->
+                rawLooks[t.id.toString()]?.sanitized()?.takeIf { !it.isPlain }?.let { t.id.toString() to it }
+            }.toMap()
         )
     }
 
@@ -440,5 +446,15 @@ fun PageContent.toUpstreamModel(photoUri: String?): com.sameerasw.canvas.CanvasM
             )
         }
     }
-    return com.sameerasw.canvas.CanvasModel(strokes + extraStrokes, texts + extraTexts, photoUri)
+    // Upstream draws text on one line and level: a text of several lines becomes one item per line
+    // (its turn, weight and background are lost)
+    val flatTexts = texts.flatMap { t ->
+        val lines = t.text.split('\n')
+        if (lines.size <= 1) listOf(t)
+        else lines.mapIndexedNotNull { i, line ->
+            if (line.isBlank()) null
+            else t.copy(id = if (i == 0) t.id else t.id * 31 + i, y = t.y + i * t.size * 1.2f, text = line)
+        }
+    }
+    return com.sameerasw.canvas.CanvasModel(strokes + extraStrokes, flatTexts + extraTexts, photoUri)
 }

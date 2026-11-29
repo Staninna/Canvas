@@ -18,6 +18,8 @@ import com.sameerasw.canvas.fork.projects.layerList
 import com.sameerasw.canvas.fork.projects.minusStrokes
 import com.sameerasw.canvas.fork.projects.plusStroke
 import com.sameerasw.canvas.fork.projects.plusText
+import com.sameerasw.canvas.fork.projects.TextLook
+import com.sameerasw.canvas.fork.projects.withTextLook
 import com.sameerasw.canvas.fork.projects.removeLayer
 import com.sameerasw.canvas.fork.projects.strokeLayer
 import com.sameerasw.canvas.fork.projects.textLayer
@@ -66,13 +68,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val layers: LayerMeta
     )
 
-    /** Which layer everything is on, and the layers themselves (see [PageContent]). */
+    /**
+     * Which layer everything is on, the layers themselves, and how each text looks (see
+     * [PageContent]).
+     */
     data class LayerMeta(
         val layers: List<Layer> = listOf(Layer.DEFAULT),
         val strokeLayers: List<Long> = emptyList(),
         val textLayers: Map<String, Long> = emptyMap(),
         val photosHidden: Boolean = false,
-        val photosLocked: Boolean = false
+        val photosLocked: Boolean = false,
+        val textLooks: Map<String, TextLook> = emptyMap()
     )
 
     private val _layerMeta = MutableStateFlow(LayerMeta())
@@ -241,7 +247,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         strokeLayers = c.strokes.indices.map { c.strokeLayer(it) },
         textLayers = c.texts.associate { it.id.toString() to c.textLayer(it.id) },
         photosHidden = c.photosHidden,
-        photosLocked = c.photosLocked
+        photosLocked = c.photosLocked,
+        textLooks = c.textLooks.filterKeys { k -> c.texts.any { it.id.toString() == k } }
     )
 
     /** The active layer always exists; it moves to the top one when its layer goes away. */
@@ -283,13 +290,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         edit { apply(currentContent().plusStroke(stroke, _activeLayer.value)) }
     }
 
-    fun addText(item: TextItem) {
+    fun addText(item: TextItem, look: TextLook = TextLook()) {
         if (!canAddToActive()) return
-        edit { apply(currentContent().plusText(item, _activeLayer.value)) }
+        edit { apply(currentContent().plusText(item, _activeLayer.value, look)) }
     }
 
-    fun updateText(item: TextItem) = edit {
-        _texts.value = _texts.value.map { if (it.id == item.id) item else it }
+    /** Puts text [item] (same id) in place of the old one, and gives it [look] when not null. */
+    fun updateText(item: TextItem, look: TextLook? = null, keepSelection: Boolean = false) = edit(keepSelection) {
+        val c = currentContent()
+        val updated = c.copy(texts = c.texts.map { if (it.id == item.id) item else it })
+        apply(if (look != null) updated.withTextLook(item.id, look) else updated)
     }
 
     fun removeText(id: Long) = edit { _texts.value = _texts.value.filterNot { it.id == id } }
@@ -674,7 +684,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             strokeLayers = m.strokeLayers,
             textLayers = m.textLayers,
             photosHidden = m.photosHidden,
-            photosLocked = m.photosLocked
+            photosLocked = m.photosLocked,
+            textLooks = m.textLooks
         )
     }
 

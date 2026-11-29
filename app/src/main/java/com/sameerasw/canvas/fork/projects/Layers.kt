@@ -75,9 +75,9 @@ fun PageContent.countOn(id: Long): Int =
 fun PageContent.plusStroke(stroke: DrawStroke, layerId: Long): PageContent =
     copy(strokes = strokes + stroke, strokeLayers = strokes.indices.map { strokeLayer(it) } + layerId)
 
-/** The page with a text added on [layerId]. */
-fun PageContent.plusText(item: TextItem, layerId: Long): PageContent =
-    copy(texts = texts + item, textLayers = textLayers + (item.id.toString() to layerId))
+/** The page with a text added on [layerId], looking like [look]. */
+fun PageContent.plusText(item: TextItem, layerId: Long, look: TextLook = TextLook()): PageContent =
+    copy(texts = texts + item, textLayers = textLayers + (item.id.toString() to layerId)).withTextLook(item.id, look)
 
 /** The page without the strokes at [indices] (their layers go with them). */
 fun PageContent.minusStrokes(indices: Set<Int>): PageContent {
@@ -93,6 +93,7 @@ fun PageContent.removeLayer(id: Long): PageContent {
     return rest.copy(
         texts = rest.texts.filterNot { textLayer(it.id) == id },
         textLayers = rest.textLayers.filterValues { it != id },
+        textLooks = rest.textLooks.filterKeys { k -> k.toLongOrNull()?.let { textLayer(it) } != id },
         measurements = rest.measurements.filterNot { known(it.layer) == id },
         shapes = rest.shapes.filterNot { known(it.layer) == id },
         layers = layerList.filterNot { it.id == id }
