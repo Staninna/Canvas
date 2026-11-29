@@ -21,11 +21,7 @@ import kotlinx.coroutines.launch
 
 /** Entry point of the fork UI, called from MainActivity.setContent (the only hook into upstream). */
 @Composable
-fun ForkCanvasRoot(
-    viewModel: CanvasViewModel,
-    onRequestNotesRole: () -> Unit,
-    onLaunchContentCapture: () -> Unit
-) {
+fun ForkCanvasRoot(viewModel: CanvasViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     remember { ForkSettings.init(context) }
@@ -55,9 +51,7 @@ fun ForkCanvasRoot(
                 viewModel = viewModel,
                 onPickBackground = {
                     pickBackground.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onRequestNotesRole = onRequestNotesRole,
-                onLaunchContentCapture = onLaunchContentCapture
+                }
             )
         }
     }

@@ -25,7 +25,7 @@ byte-for-byte unchanged, except for these hooks:
 | Upstream file | Fork change |
 |---|---|
 | `MainActivity.kt` | `setContent { ... }` calls `fork.ForkCanvasRoot(...)` instead of upstream's `CanvasApp` |
-| `AndroidManifest.xml` | registers `.fork.settings.ForkSettingsActivity` |
+| `AndroidManifest.xml` | registers `.fork.settings.ForkSettingsActivity`; drops the Notes role (`LAUNCH_CAPTURE_CONTENT_ACTIVITY_FOR_NOTE`, the `CREATE_NOTE` filter, `showWhenLocked`/`turnScreenOn` on MainActivity). Upstream's notes code in MainActivity stays as dead code |
 | `.gitignore` | un-ignores `gradle/wrapper/gradle-wrapper.jar` (needed by CI) |
 
 Rules for fork work:

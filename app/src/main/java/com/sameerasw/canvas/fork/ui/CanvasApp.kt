@@ -75,7 +75,6 @@ import com.sameerasw.canvas.data.TextItem
 import com.sameerasw.canvas.model.PenStyle
 import com.sameerasw.canvas.model.ShapeType
 import com.sameerasw.canvas.model.ToolType
-import com.sameerasw.canvas.ui.components.NotesRolePanel
 import com.sameerasw.canvas.fork.ui.chrome.CanvasTopBar
 import com.sameerasw.canvas.fork.ui.chrome.ToolDock
 import com.sameerasw.canvas.fork.ui.chrome.ToolOptionsPanel
@@ -97,9 +96,7 @@ import java.util.Locale
 @Composable
 fun CanvasApp(
     viewModel: CanvasViewModel,
-    onPickBackground: () -> Unit,
-    onRequestNotesRole: () -> Unit,
-    onLaunchContentCapture: () -> Unit
+    onPickBackground: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -115,12 +112,6 @@ fun CanvasApp(
     val canUndo by viewModel.canUndo.collectAsState()
     val canRedo by viewModel.canRedo.collectAsState()
     val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
-
-    // Notes role
-    val stylusMode by viewModel.stylusMode.collectAsState()
-    val launchedFromLockScreen by viewModel.launchedFromLockScreen.collectAsState()
-    val isFloatingWindow by viewModel.isFloatingWindow.collectAsState()
-    val isNotesRoleHeld by viewModel.isNotesRoleHeld.collectAsState()
 
     // Settings
     val canvasBackground by ForkSettings.canvasBackground.collectAsState()
@@ -361,17 +352,6 @@ fun CanvasApp(
                 .graphicsLayer { alpha = chromeAlpha },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            NotesRolePanel(
-                visible = false,
-                isNotesRoleHeld = isNotesRoleHeld,
-                isFloatingWindow = isFloatingWindow,
-                isLaunchedFromLockScreen = launchedFromLockScreen,
-                stylusMode = stylusMode,
-                onRequestNotesRole = onRequestNotesRole,
-                onLaunchContentCapture = onLaunchContentCapture,
-                modifier = Modifier.fillMaxWidth()
-            )
-
             SnackbarHost(snackbar, Modifier.widthIn(max = 440.dp))
 
             AnimatedVisibility(
