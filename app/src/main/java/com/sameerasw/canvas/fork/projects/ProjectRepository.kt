@@ -296,15 +296,6 @@ class ProjectRepository private constructor(context: Context) {
         return withContext(writeLane) { insertPage(projectId, content, photo) }
     }
 
-    /** A blank page in the "Quick notes" project, for the system's "new note" shortcut. */
-    suspend fun newQuickNote(): Pair<Long, Long>? = detached(null) { newQuickNoteNow() }
-
-    private suspend fun newQuickNoteNow(): Pair<Long, Long> = withContext(writeLane) {
-        val name = app.getString(R.string.project_quick_notes)
-        val projectId = dao.findProjectByName(name)?.id ?: insertProject(name)
-        projectId to insertPage(projectId, PageContent(), null)
-    }
-
     fun renamePage(id: Long, title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return

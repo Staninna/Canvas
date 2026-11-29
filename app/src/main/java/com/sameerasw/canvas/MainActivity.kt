@@ -160,11 +160,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             // fork: the redesigned UI lives in com.sameerasw.canvas.fork (see CLAUDE.md).
             // Upstream's CanvasApp below is kept unchanged but unused, so syncs merge cleanly.
-            com.sameerasw.canvas.fork.ForkCanvasRoot(
-                viewModel = viewModel,
-                onRequestNotesRole = { requestNotesRole() },
-                onLaunchContentCapture = { launchContentCapture() }
-            )
+            com.sameerasw.canvas.fork.ForkCanvasRoot(viewModel = viewModel)
         }
     }
 

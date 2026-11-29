@@ -108,7 +108,6 @@ import com.sameerasw.canvas.fork.ui.dialogs.LineLabelDialog
 import com.sameerasw.canvas.util.CanvasSharingHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.sameerasw.canvas.ui.components.NotesRolePanel
 import com.sameerasw.canvas.fork.ui.chrome.CanvasTopBar
 import com.sameerasw.canvas.fork.ui.chrome.SelectionBar
 import com.sameerasw.canvas.fork.ui.chrome.DockTools
@@ -140,9 +139,7 @@ import java.util.Locale
 fun CanvasApp(
     viewModel: CanvasViewModel,
     editor: EditorViewModel,
-    onBack: () -> Unit,
-    onRequestNotesRole: () -> Unit,
-    onLaunchContentCapture: () -> Unit
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -181,12 +178,6 @@ fun CanvasApp(
     }
     val canRedo by editor.canRedo.collectAsState()
     val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
-
-    // Notes role
-    val stylusMode by viewModel.stylusMode.collectAsState()
-    val launchedFromLockScreen by viewModel.launchedFromLockScreen.collectAsState()
-    val isFloatingWindow by viewModel.isFloatingWindow.collectAsState()
-    val isNotesRoleHeld by viewModel.isNotesRoleHeld.collectAsState()
 
     // Settings
     val canvasBackground by ForkSettings.canvasBackground.collectAsState()
@@ -632,17 +623,6 @@ fun CanvasApp(
                 .graphicsLayer { alpha = chromeAlpha },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            NotesRolePanel(
-                visible = false,
-                isNotesRoleHeld = isNotesRoleHeld,
-                isFloatingWindow = isFloatingWindow,
-                isLaunchedFromLockScreen = launchedFromLockScreen,
-                stylusMode = stylusMode,
-                onRequestNotesRole = onRequestNotesRole,
-                onLaunchContentCapture = onLaunchContentCapture,
-                modifier = Modifier.fillMaxWidth()
-            )
-
             SnackbarHost(snackbar, Modifier.widthIn(max = 440.dp))
 
             AnimatedVisibility(

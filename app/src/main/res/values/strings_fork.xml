@@ -112,7 +112,6 @@
     <string name="msg_project_deleted">Deleted “%1$s”</string>
     <string name="project_untitled">Untitled project</string>
     <string name="project_default_legacy_name">My canvas</string>
-    <string name="project_quick_notes">Quick notes</string>
     <string name="time_just_now">Just now</string>
     <string name="edited_time">edited %1$s</string>
 

@@ -1,6 +1,5 @@
 package com.sameerasw.canvas.fork
 
-import android.app.Activity
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
@@ -88,11 +87,7 @@ private val BackStackSaver = listSaver<List<Screen>, Long>(
 
 /** Entry point of the fork UI, called from MainActivity.setContent (the only hook into upstream). */
 @Composable
-fun ForkCanvasRoot(
-    viewModel: CanvasViewModel,
-    onRequestNotesRole: () -> Unit,
-    onLaunchContentCapture: () -> Unit
-) {
+fun ForkCanvasRoot(viewModel: CanvasViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     remember { ForkSettings.init(context) }
@@ -104,7 +99,6 @@ fun ForkCanvasRoot(
     val projects by repo.projects.collectAsState(initial = null)
     var stack by rememberSaveable(stateSaver = BackStackSaver) { mutableStateOf(listOf<Screen>(Screen.Home)) }
     var showAbout by remember { mutableStateOf(false) }
-    var handledNoteIntent by rememberSaveable { mutableStateOf(false) }
 
     fun push(screen: Screen) {
         stack = stack + screen
@@ -115,16 +109,6 @@ fun ForkCanvasRoot(
     }
 
     LaunchedEffect(Unit) { repo.startup() }
-
-    // The system's "new note" shortcut (notes role) opens a blank page in Quick notes.
-    LaunchedEffect(ready) {
-        if (!ready || handledNoteIntent) return@LaunchedEffect
-        handledNoteIntent = true
-        if ((context as? Activity)?.intent?.action == Intent.ACTION_CREATE_NOTE) {
-            val (projectId, pageId) = repo.newQuickNote() ?: return@LaunchedEffect
-            stack = listOf(Screen.Home, Screen.Project(projectId), Screen.Page(projectId, pageId))
-        }
-    }
 
     // Save the open page whenever the app leaves the screen.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -192,9 +176,7 @@ fun ForkCanvasRoot(
                         screen = screen,
                         viewModel = viewModel,
                         editor = editor,
-                        onBack = { pop() },
-                        onRequestNotesRole = onRequestNotesRole,
-                        onLaunchContentCapture = onLaunchContentCapture
+                        onBack = { pop() }
                     )
                 }
             }
@@ -213,9 +195,7 @@ private fun PageRoute(
     screen: Screen.Page,
     viewModel: CanvasViewModel,
     editor: EditorViewModel,
-    onBack: () -> Unit,
-    onRequestNotesRole: () -> Unit,
-    onLaunchContentCapture: () -> Unit
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val loaded by editor.pageId.collectAsState()
@@ -237,9 +217,7 @@ private fun PageRoute(
                 CanvasApp(
                     viewModel = viewModel,
                     editor = editor,
-                    onBack = onBack,
-                    onRequestNotesRole = onRequestNotesRole,
-                    onLaunchContentCapture = onLaunchContentCapture
+                    onBack = onBack
                 )
             }
         }

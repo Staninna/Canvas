@@ -25,7 +25,7 @@ byte-for-byte unchanged, except for these hooks:
 | Upstream file | Fork change |
 |---|---|
 | `MainActivity.kt` | `setContent { ... }` calls `fork.ForkCanvasRoot(...)` instead of upstream's `CanvasApp` |
-| `AndroidManifest.xml` | registers `.fork.settings.ForkSettingsActivity` |
+| `AndroidManifest.xml` | registers `.fork.settings.ForkSettingsActivity`; drops the Notes role (`LAUNCH_CAPTURE_CONTENT_ACTIVITY_FOR_NOTE`, the `CREATE_NOTE` filter, `showWhenLocked`/`turnScreenOn` on MainActivity). Upstream's notes code in MainActivity stays as dead code |
 | `.gitignore` | un-ignores `gradle/wrapper/gradle-wrapper.jar` (needed by CI) |
 
 Rules for fork work:
@@ -36,7 +36,7 @@ Rules for fork work:
   `StrokeDrawer`, `BackgroundDrawer`, `TextDrawer`, export helpers). Don't change their signatures.
 - Documents (projects, pages) are the fork's own: `ProjectDatabase` (Room, `canvas-fork-projects.db`)
   and `filesDir/photos/`. Upstream's `CanvasViewModel` is still created by MainActivity but only
-  supplies blur and notes-role state; its single canvas (upstream DB, row id 1) is read once, on
+  supplies blur state; its single canvas (upstream DB, row id 1) is read once, on
   first start, and copied into a "My canvas" project. Never write to upstream's canvas storage.
 - Persisted fork classes (`PageContent`, `Measurement`, `PlacedImage`, `RotatedShape`, `Layer`, `TextLook`) are `@Keep`, give every
   field a default (so Gson uses the no-arg constructor) and store plain numbers, not Compose value
@@ -53,8 +53,7 @@ Rules for fork work:
 ### Fork packages
 
 - `fork/ForkCanvasRoot.kt`: entry point from MainActivity: theme, back stack (Home → Project →
-  Page, saved across process death), startup migration/cleanup, the notes-role "new note" shortcut
-  (opens a blank page in a "Quick notes" project), saving the open page on pause.
+  Page, saved across process death), startup migration/cleanup, saving the open page on pause.
 - `fork/projects/`: the document store.
   - `ProjectDatabase.kt`: entities `ProjectEntity`, `PageEntity` (content JSON + first photo's
     file name, used for covers), DAO. Version 2 added a `project_notes` table for a project
@@ -162,6 +161,6 @@ and port anything relevant to the fork equivalent:
 | `ui/theme/` | `fork/ui/theme/` |
 | `model/ToolType.kt` (new tool or shape) | `ForkTool`, `DockTools`, `toolIcon`, `toolLabel` in `ToolDock.kt`, a section in `ToolOptionsPanel.kt`, handling in `CanvasSurface.kt` |
 | `SettingsRepository.kt` (new/renamed keys) | key constants in `ForkSettings.kt` must match |
-| `CanvasViewModel.kt` (blur / notes-role API changes) | callers in `CanvasApp.kt` and `ForkCanvasRoot.kt` |
+| `CanvasViewModel.kt` (blur API changes) | callers in `CanvasApp.kt` |
 
 Then build debug and release and run the unit tests before pushing `my-main`.
